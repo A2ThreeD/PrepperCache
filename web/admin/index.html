@@ -866,6 +866,53 @@
       border-top: 1px solid var(--border);
     }
 
+    .zim-catalog-fields {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      align-items: end;
+      gap: .75rem;
+      margin-top: 14px;
+    }
+
+    .zim-catalog-fields .field {
+      min-width: 0;
+      margin-top: 0;
+    }
+
+    .zim-catalog-fields :is(select, input) {
+      -webkit-appearance: none;
+      appearance: none;
+      display: block;
+      height: 3rem;
+      margin: 0;
+      padding: 0 .875rem;
+      line-height: 1.25;
+    }
+
+    .zim-catalog-fields select {
+      padding-inline-end: 2rem;
+      background-image:
+        linear-gradient(45deg, transparent 50%, currentColor 50%),
+        linear-gradient(135deg, currentColor 50%, transparent 50%);
+      background-position: right 1.125rem center, right .875rem center;
+      background-size: .25rem .25rem;
+      background-repeat: no-repeat;
+    }
+
+    @media (forced-colors: active) {
+      .zim-catalog-fields select { appearance: auto; background-image: none; }
+    }
+
+    #retry-content-downloads:not(.hidden):enabled {
+      --resume-green: var(--status-success, #15803d);
+      border-color: var(--resume-green);
+      box-shadow: 0 0 0 1px var(--resume-green), 0 0 .75rem color-mix(in srgb, var(--resume-green) 65%, transparent);
+    }
+
+    @media (max-width: 850px) {
+      .zim-catalog-fields { grid-template-columns: minmax(0, 1fr); }
+    }
+
     .panel-group[data-panel-group="content"] .card {
       display: flex;
       flex-direction: column;
@@ -2067,16 +2114,11 @@
               <p class="muted">
                 Browse the online Kiwix catalog here and add more ZIM files to this device whenever you want.
               </p>
-              <div class="field">
-                <label for="content-zim-mirror">ZIM Download Mirror</label>
-                <select id="content-zim-mirror"></select>
-              </div>
-              <p class="muted" id="zim-catalog-source">Catalog source: online check on demand</p>
-              <div class="actions">
-                <button class="button" data-icon="☁" id="refresh-zim-catalog-button" type="button">Check Online Catalog</button>
-                <button class="button" data-icon="↓" id="refresh-content-button" type="button">Download Missing Content</button>
-              </div>
-              <div class="field-grid">
+              <div class="zim-catalog-fields">
+                <div class="field">
+                  <label for="content-zim-mirror">ZIM Download Mirror</label>
+                  <select id="content-zim-mirror"></select>
+                </div>
                 <div class="field">
                   <label for="zim-category-filter">Category</label>
                   <select id="zim-category-filter">
@@ -2087,6 +2129,11 @@
                   <label for="zim-catalog-filter">Filter Catalog</label>
                   <input id="zim-catalog-filter" type="text" placeholder="Filter by name">
                 </div>
+              </div>
+              <p class="muted" id="zim-catalog-source">Catalog source: online check on demand</p>
+              <div class="actions">
+                <button class="button" data-icon="☁" id="refresh-zim-catalog-button" type="button">Check Online Catalog</button>
+                <button class="button" data-icon="↓" id="refresh-content-button" type="button">Download Missing Content</button>
               </div>
               <div class="field">
                 <label>Kiwix Download Catalog</label>

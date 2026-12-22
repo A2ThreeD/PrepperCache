@@ -6,7 +6,7 @@ PrepperCache is an offline-first Raspberry Pi project for serving emergency prep
 
 [PrepperCache](https://github.com/A2ThreeD/PrepperCache/releases/latest) serves an offline Kiwix library and maps from one local dashboard. The Settings page manages content, storage, Wi-Fi access, and optional GPIO accessories.
 
-**Already running PrepperCache?** [Update an existing installation](#update-an-existing-installation) · [v1.0.2 release notes](docs/release-v1.0.2.md)
+**Already running PrepperCache?** [Update an existing installation](#update-an-existing-installation) · [v1.0.3 release notes](docs/release-v1.0.3.md)
 
 ## Current Repository Layout
 
@@ -166,7 +166,7 @@ ssh <your-username>@preppercache.local
 ### 4. Clone and install PrepperCache
 
 ```bash
-git clone --branch v1.0.2 https://github.com/A2ThreeD/PrepperCache.git preppercache
+git clone --branch v1.0.3 https://github.com/A2ThreeD/PrepperCache.git preppercache
 sudo ./preppercache/scripts/install_preppercache.sh
 ```
 
