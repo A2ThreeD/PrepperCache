@@ -194,7 +194,7 @@ PrepperCache checks for interrupted content jobs at startup and once a minute. I
 
 In **Settings → Content**, the highlighted button shows the current base set. Select another to review its contents and space requirements. Larger sets keep existing ZIMs. Switching to a smaller set requires explicit confirmation and permanently removes ZIMs outside that set from the local library and mounted PrepperCache library drives. PrepperCache verifies the smaller set is complete first.
 
-**Update Content Now** checks the configured mirror and downloads newer editions alongside your existing files. Open **Update Schedule** to enable weekly updates while the Pi is on. The schedule is off by default. Failed downloads appear by filename in Content. Use **Add Content** to browse the mirror or download missing files.
+**Update Content Now** checks the configured mirror and downloads newer editions alongside your existing files. Curated pack downloads resolve dated entries to the newest editions listed by the selected mirror. **Add Content** treats an installed newer edition as satisfying an older catalog entry, and downloads only the newest selected edition for each book. Open **Update Schedule** to enable weekly updates while the Pi is on. The schedule is off by default. Failed downloads appear by filename in Content.
 
 Upload existing `.zim` archives from **Settings → Content** or **Settings → Files**. Drop the files into **Upload ZIM Files** or use **Choose ZIM Files**. Keep the page open until copying finishes. Files go to the content drive selected in Content, and PrepperCache starts a Kiwix library rebuild after the batch. Existing files with the same name are kept.
 

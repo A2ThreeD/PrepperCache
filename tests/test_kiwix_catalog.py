@@ -72,6 +72,30 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(result['items']),1)
         self.assertEqual(result['items'][0]['download_url'],portal.KIWIX_MIRROR_ROOT + 'other/book.zim')
 
+    def test_older_catalog_edition_is_marked_installed_when_newer_copy_exists(self):
+        self.state.list_installed_zims = lambda: [{"name": "devdocs_en_bash_2026-10.zim", "size_bytes": 99, "size_label": "99 B"}]
+        self.state.fetch_directory_listing = Mock(side_effect=[
+            [{"href": "devdocs/"}],
+            [{"href": "devdocs_en_bash_2026-04.zim", "size_bytes": 50}],
+        ])
+        item = self.state.build_kiwix_catalog_payload()["items"][0]
+        self.assertTrue(item["installed"])
+        self.assertEqual(item["installed_size_bytes"], 99)
+
+    def test_extra_download_rejects_older_catalog_edition_when_newer_is_installed(self):
+        self.state.data_dir = Path(self.tmp.name)
+        self.state.apply_lock = threading.Lock()
+        self.state.map_sync_lock = threading.Lock()
+        self.state.load_apply_state = lambda: {}
+        self.state.fetch_kiwix_catalog_cached = lambda: {
+            "source": {"root_url": self.state.zim_catalog_root()}, "items": [
+                {"path": "devdocs/devdocs_en_bash_2026-04.zim", "name": "devdocs_en_bash_2026-04.zim"}
+            ]
+        }
+        self.state.list_installed_zims = lambda: [{"name": "devdocs_en_bash_2026-10.zim"}]
+        with self.assertRaisesRegex(ValueError, "newer editions"):
+            self.state.download_selected_extra_zims({"selected_paths": ["devdocs/devdocs_en_bash_2026-04.zim"]})
+
     def test_empty_first_load_is_background_and_single_worker(self):
         self.cache([])
         entered=threading.Event(); release=threading.Event()

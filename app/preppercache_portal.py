@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlparse
 from urllib import error, parse, request
+from xml.etree import ElementTree
 
 if __name__ == "__main__":
     from software_updates import SoftwareUpdates
@@ -55,6 +56,57 @@ ZIM_DOWNLOAD_STEPS = {
     "Downloading selected extra Kiwix content",
     "Downloading available ZIM updates",
 }
+
+
+_DATED_ZIM = re.compile(r"(.+)_([0-9]{4})-(0[1-9]|1[0-2])([a-z]?)\.zim$", re.IGNORECASE)
+
+
+def dated_zim(name: str) -> tuple[str, tuple[int, int, str]] | None:
+    match = _DATED_ZIM.fullmatch(name)
+    if not match:
+        return None
+    family, year, month, suffix = match.groups()
+    return family, (int(year), int(month), suffix.lower())
+
+
+def latest_installed_editions(names: list[str] | set[str]) -> dict[str, tuple[int, int, str]]:
+    latest: dict[str, tuple[int, int, str]] = {}
+    for name in names:
+        edition = dated_zim(name)
+        if edition:
+            family, version = edition
+            latest[family] = max(version, latest.get(family, (0, 0, "")))
+    return latest
+
+
+def zim_is_satisfied(name: str, installed_names: list[str] | set[str]) -> bool:
+    if name in installed_names:
+        return True
+    edition = dated_zim(name)
+    if not edition:
+        return False
+    family, requested = edition
+    installed = latest_installed_editions(installed_names).get(family)
+    return installed is not None and installed >= requested
+
+
+def remove_superseded_selection(names: list[str], installed_names: list[str] | set[str]) -> list[str]:
+    latest_selected: dict[str, tuple[int, int, str]] = {}
+    for name in names:
+        edition = dated_zim(name)
+        if edition:
+            family, version = edition
+            latest_selected[family] = max(version, latest_selected.get(family, (0, 0, "")))
+    result = []
+    for name in names:
+        edition = dated_zim(name)
+        if edition:
+            family, version = edition
+            if version < latest_selected[family]:
+                continue
+        if not zim_is_satisfied(name, installed_names):
+            result.append(name)
+    return result
 
 
 def upgrade_in_progress() -> bool:
@@ -725,18 +777,48 @@ class PortalState:
         return resources
 
     def missing_curated_size_mb(self, profile: str, wikipedia_choice: str) -> int:
-        installed_names = {
-            str(item.get("name", "")).strip()
-            for item in self.list_installed_zims()
-            if str(item.get("name", "")).strip()
-        }
+        installed_names = {str(item.get("name", "")).strip() for item in self.list_installed_zims() if str(item.get("name", "")).strip()}
         total_mb = 0
         for resource in self.curated_resources(profile, wikipedia_choice):
             filename = str(resource.get("filename", "")).strip()
-            if filename and filename in installed_names:
+            if filename and zim_is_satisfied(filename, installed_names):
                 continue
             total_mb += int(resource.get("size_mb", 0) or 0)
         return total_mb
+
+    def prepare_latest_curated_manifest(self, profile: str, wikipedia_choice: str) -> Path:
+        """Resolve dated pack entries to current editions and omit satisfied books."""
+        resources = self.curated_resources(profile, wikipedia_choice)
+        catalog = self.build_kiwix_catalog_payload(cache=False)
+        newest: dict[str, dict[str, object]] = {}
+        for item in catalog["items"]:
+            edition = dated_zim(str(item.get("name", "")))
+            if not edition:
+                continue
+            family, version = edition
+            previous = newest.get(family)
+            previous_version = dated_zim(str(previous.get("name", "")))[1] if previous else None
+            if previous is None or version > previous_version:
+                newest[family] = item
+
+        resolved = []
+        for resource in resources:
+            candidate = dict(resource)
+            edition = dated_zim(str(candidate.get("filename", "")))
+            if edition and edition[0] in newest:
+                latest = newest[edition[0]]
+                latest_edition = dated_zim(str(latest["name"]))
+                if latest_edition and latest_edition[1] > edition[1]:
+                    candidate["filename"] = latest["name"]
+                    candidate["url"] = latest["download_url"]
+            resolved.append(candidate)
+
+        installed = {item["name"] for item in self.list_installed_zims()}
+        selected_names = remove_superseded_selection([str(item["filename"]) for item in resolved], installed)
+        selected = set(selected_names)
+        manifest = self.data_dir / "curated-latest-urls.txt"
+        manifest.write_text("".join(f"{item['url']}\n" for item in resolved if item["filename"] in selected))
+        return manifest
 
     def missing_tier_size_mb(self, profile: str) -> int:
         installed_names = {
@@ -747,7 +829,7 @@ class PortalState:
         total_mb = 0
         for resource in self.curated_resources(profile, ""):
             filename = str(resource.get("filename", "")).strip()
-            if filename and filename in installed_names:
+            if filename and zim_is_satisfied(filename, installed_names):
                 continue
             total_mb += int(resource.get("size_mb", 0) or 0)
         return total_mb
@@ -763,7 +845,7 @@ class PortalState:
                 continue
             option_url = str(option.get("url", "")).strip()
             filename = Path(urlparse(option_url).path).name if option_url else ""
-            if filename and filename in installed_names:
+            if filename and zim_is_satisfied(filename, installed_names):
                 return 0
             return int(option.get("size_mb", 0) or 0)
         return 0
@@ -1425,6 +1507,7 @@ class PortalState:
     def build_kiwix_catalog_payload(self, *, cache: bool = True) -> dict:
         root_url = self.zim_catalog_root().rstrip("/") + "/"
         installed = {item["name"]: item for item in self.list_installed_zims()}
+        installed_versions = latest_installed_editions(set(installed))
         custom_selection = self.read_custom_zim_selection()
         selected_paths = {
             item.get("path")
@@ -1455,6 +1538,14 @@ class PortalState:
                     path = f"{directory}/{Path(href).name}"
                     name = Path(href).name
                     installed_item = installed.get(name)
+                    edition = dated_zim(name)
+                    newer_edition_name = None
+                    if edition and edition[0] in installed_versions and installed_versions[edition[0]] >= edition[1]:
+                        newer_edition_name = next(
+                            (candidate for candidate in installed if dated_zim(candidate) == (edition[0], installed_versions[edition[0]])),
+                            None,
+                        )
+                        installed_item = installed_item or (installed.get(newer_edition_name) if newer_edition_name else None)
                     items.append(
                         {
                             "path": path,
@@ -1463,7 +1554,7 @@ class PortalState:
                             "download_url": parse.urljoin(directory_url, href),
                             "size_bytes": int(entry["size_bytes"]) if entry.get("size_bytes") else 0,
                             "size_label": str(entry["size_label"]) if entry.get("size_label") else "",
-                            "installed": name in installed,
+                            "installed": name in installed or newer_edition_name is not None,
                             "installed_size_bytes": int(installed_item["size_bytes"]) if installed_item else 0,
                             "installed_size_label": installed_item["size_label"] if installed_item else "",
                             "selected": path in selected_paths,
@@ -1580,9 +1671,9 @@ class PortalState:
             inventory.append(
                 {
                     **item,
-                    "selected": item["name"] in selected_names,
-                    "in_base_set": item["name"] in base_filenames,
-                    "is_extra": item["name"] not in base_filenames,
+                    "selected": any(zim_is_satisfied(name, {item["name"]}) for name in selected_names),
+                    "in_base_set": any(zim_is_satisfied(name, {item["name"]}) for name in base_filenames),
+                    "is_extra": not any(zim_is_satisfied(name, {item["name"]}) for name in base_filenames),
                 }
             )
         mode = env.get("PREPPERCACHE_ZIM_MODE", "full")
@@ -1626,7 +1717,9 @@ class PortalState:
             if not directory.is_dir():
                 continue
             for path in sorted(directory.iterdir()):
-                if path.name in keep or path.suffix.lower() != ".zim" or not path.is_file():
+                if path.suffix.lower() != ".zim" or not path.is_file():
+                    continue
+                if path.name in keep or any(zim_is_satisfied(required, {path.name}) for required in keep):
                     continue
                 info = path.lstat()
                 symlink = path.is_symlink()
@@ -1662,7 +1755,7 @@ class PortalState:
         unknown_sizes = 0
         for name, resource in resources.items():
             url = resource["url"]
-            if name in seen:
+            if zim_is_satisfied(name, seen):
                 continue
             seen.add(name)
             urls.append(url)
@@ -1749,7 +1842,7 @@ class PortalState:
         if not job.get("required"):
             raise ValueError("The confirmed content set could not be loaded.")
         installed = {item["name"] for item in self.list_installed_zims()}
-        if not set(job["required"]).issubset(installed):
+        if not all(zim_is_satisfied(required, installed) for required in job["required"]):
             raise ValueError("The smaller set is incomplete. Existing ZIMs were kept.")
         approved = {item["path"]: item["identity"] for item in job["remove"]}
         mounted = {Path(item["path"]) for item in self.install_destinations("zims") if item["mounted"]}
@@ -1878,10 +1971,11 @@ class PortalState:
             if self.load_apply_state().get("status") == "running":
                 raise RuntimeError("A content job is already running.")
             installed = {item["name"] for item in self.list_installed_zims()}
-            missing = [item for item in selected_items if item["name"] not in installed]
+            wanted_names = set(remove_superseded_selection([item["name"] for item in selected_items], installed))
+            missing = [item for item in selected_items if item["name"] in wanted_names]
             if not missing:
-                raise ValueError("All selected files are already installed.")
-            self.write_custom_zim_selection(selected_items, catalog_root)
+                raise ValueError("All selected files, or newer editions of them, are already installed.")
+            self.write_custom_zim_selection(missing, catalog_root)
             self.write_extra_zim_manifest(missing, catalog_root)
             apply = self.launch_apply("download-extra-content", clear_log=True)
         return {"content": self.content_status(), "apply": apply, "skipped_paths": skipped_paths}
@@ -1972,6 +2066,140 @@ class PortalState:
             return {"name": filename, "size_bytes": length}
         finally:
             self.zim_upload_lock.release()
+
+    def indexed_zim_paths(self, index: Path) -> set[Path]:
+        try:
+            books = ElementTree.parse(index).getroot().findall("book")
+        except FileNotFoundError:
+            return set()
+        except ElementTree.ParseError as exc:
+            raise RuntimeError("Kiwix's library index is unreadable. Rebuild it before removing editions.") from exc
+        return {(index.parent / book.attrib["path"]).resolve() for book in books if book.get("path")}
+
+    def older_zim_review(self) -> dict:
+        index = self.zim_index_path()
+        indexed = self.indexed_zim_paths(index)
+        root = self.kiwix_library_dir()
+        inventory = self.list_installed_zims()
+        managed = self.read_managed_links_manifest("zims")
+        mounted = {Path(item["path"]).resolve() for item in self.install_destinations("zims") if item["mounted"]}
+        archives = []
+        for item in inventory:
+            name = item["name"]
+            edition = dated_zim(name)
+            link = root / name
+            if not edition or not 1 <= edition[1][1] <= 12:
+                continue
+            path = link.resolve()
+            if link.is_symlink() and (managed.get(name) != str(path) or path.parent not in mounted or path.name != name):
+                continue
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue
+            archives.append((edition, name, path, info))
+        newest = {}
+        for (family, version), name, path, info in archives:
+            if path in indexed and (family not in newest or version > newest[family][0]):
+                newest[family] = (version, name, path, info)
+        entries = []
+        identity = []
+        for (family, version), name, path, info in archives:
+            if family not in newest or version >= newest[family][0]:
+                continue
+            _, keep_name, keep_path, keep_stat = newest[family]
+            if (info.st_dev, info.st_ino) == (keep_stat.st_dev, keep_stat.st_ino):
+                continue
+            entries.append({"name": name, "keep": keep_name, "path": str(path),
+                            "keep_path": str(keep_path), "size_bytes": info.st_size if info.st_nlink == 1 else 0})
+            identity.append([(stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns) for stat in (info, keep_stat)])
+        return {"entries": entries, "size_bytes": sum(row["size_bytes"] for row in entries),
+                "review_id": hashlib.sha256(json.dumps([entries, identity], sort_keys=True).encode()).hexdigest()}
+
+    def zim_index_path(self) -> Path:
+        return Path(self.maps_env().get("KIWIX_LIBRARY_XML", str(self.data_dir / "kiwix" / "library.xml")))
+
+    def start_older_zim_cleanup(self, review_id: str) -> dict:
+        with self.apply_lock:
+            if self.load_apply_state().get("status") == "running":
+                raise RuntimeError("Wait for the current content job to finish.")
+            review = self.older_zim_review()
+            if not review["entries"] or review["review_id"] != review_id:
+                raise ValueError("The library changed. Open a new review before removing editions.")
+            (self.data_dir / "older-zim-review.json").write_text(json.dumps(review))
+            return self.launch_apply("remove-older-editions", clear_log=True)
+
+    def remove_older_zim_editions(self, env: dict, log_handle) -> str:
+        with self.zim_upload_lock, (self.kiwix_library_dir() / ".preppercache-zim-download.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError("Wait for the current ZIM download to finish.") from exc
+            reviewed = read_json(self.data_dir / "older-zim-review.json", {})
+            current = self.older_zim_review()
+            if not current["entries"] or reviewed.get("review_id") != current["review_id"]:
+                raise ValueError("The library changed. Open a new review before removing editions.")
+            return self.rebuild_without_older_zims(current["entries"], env, log_handle)
+
+    def rebuild_without_older_zims(self, entries: list[dict], env: dict, log_handle) -> str:
+        index = self.zim_index_path()
+        rejected = Path(f"{index}.rejected")
+        staged = {}
+        directories = {}
+        restart = ["systemctl", "restart", "preppercache-kiwix.service"]
+        backup = Path(tempfile.mkdtemp(prefix="kiwix-cleanup-", dir=self.data_dir))
+        complete = False
+        try:
+            originals = {path: shutil.copy2(path, Path(backup) / path.name)
+                         for path in (index, rejected) if path.exists()}
+            try:
+                for entry in entries:
+                    path = Path(entry["path"])
+                    if path.parent not in directories:
+                        directories[path.parent] = Path(tempfile.mkdtemp(prefix=".older-zims-", dir=path.parent))
+                    destination = directories[path.parent] / path.name
+                    path.rename(destination)
+                    staged[path] = destination
+                    log_handle.write(f"Staged {entry['name']}, keeping {entry['keep']}\n")
+                if self.run_logged_command([str(self.repo_root / "scripts" / "rebuild_kiwix_library.sh")],
+                                           env=env, log_handle=log_handle):
+                    raise RuntimeError("The library rebuild failed.")
+                indexed = self.indexed_zim_paths(index)
+                keep = {Path(entry["keep_path"]) for entry in entries}
+                if not all(path in indexed and path.is_file() for path in keep):
+                    raise RuntimeError("Kiwix did not index every newer edition.")
+                if self.run_logged_command(restart, env=env, log_handle=log_handle):
+                    raise RuntimeError("Kiwix failed to restart.")
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                try:
+                    for path, saved in staged.items():
+                        if path.exists():
+                            raise RuntimeError(f"Cannot restore over {path}. The older archive is at {saved}.")
+                        saved.rename(path)
+                    for path in (index, rejected):
+                        if path in originals:
+                            shutil.copy2(originals[path], path)
+                        else:
+                            path.unlink(missing_ok=True)
+                    if self.run_logged_command(restart, env=env, log_handle=log_handle):
+                        raise RuntimeError("Kiwix failed to restart after restoring its index.")
+                except (OSError, RuntimeError, subprocess.SubprocessError) as rollback_error:
+                    raise RuntimeError(f"{exc} Rollback needs attention. Index backup: {backup}. {rollback_error}") from rollback_error
+                complete = True
+                raise RuntimeError(f"{exc} Older editions were restored.") from exc
+            finally:
+                for directory in directories.values():
+                    if not any(directory.iterdir()):
+                        directory.rmdir()
+            for saved in staged.values():
+                saved.unlink()
+            for directory in directories.values():
+                directory.rmdir()
+            complete = True
+        finally:
+            if complete:
+                shutil.rmtree(backup)
+        return f"Removed {len(entries)} older ZIM editions and rebuilt the Kiwix library."
 
     def remove_zim_files(self, filenames: list[str]) -> dict:
         if not isinstance(filenames, list) or not filenames:
@@ -3488,21 +3716,20 @@ class PortalState:
             time.sleep(60)
 
     def prepare_content_update_manifest(self) -> Path:
-        version_pattern = re.compile(r"(.+)_([0-9]{4}-(?:0[1-9]|1[0-2]))\.zim")
         installed_versions = {}
         for archive in self.list_installed_zims():
-            match = version_pattern.fullmatch(archive["name"])
-            if match:
-                edition, version = match.groups()
-                installed_versions[edition] = max(version, installed_versions.get(edition, ""))
+            parsed = dated_zim(archive["name"])
+            if parsed:
+                edition, version = parsed
+                installed_versions[edition] = max(version, installed_versions.get(edition, (0, 0, "")))
         selected = {}
         if installed_versions:
             catalog = self.build_kiwix_catalog_payload(cache=False)
             for item in catalog["items"]:
-                match = version_pattern.fullmatch(item["name"])
-                if not match:
+                parsed = dated_zim(item["name"])
+                if not parsed:
                     continue
-                edition, version = match.groups()
+                edition, version = parsed
                 if edition in installed_versions and version > installed_versions[edition]:
                     if edition not in selected or version > selected[edition][0]:
                         selected[edition] = (version, catalog["source"]["root_url"] + parse.quote(item["path"], safe="/%"))
@@ -3747,6 +3974,9 @@ class PortalState:
             )
 
     def commands_for_action(self, action: str) -> list[tuple[str, list[str]]]:
+        if action == "remove-older-editions":
+            return [("Removing older ZIM editions and rebuilding Kiwix", ["__remove_older_zims__"])]
+
         if action == "update-content":
             return [
                 ("Checking for newer ZIM editions", ["__prepare_content_update__"]),
@@ -3856,6 +4086,19 @@ class PortalState:
         if action == "change-content-set":
             env["PREPPERCACHE_JOB_ZIM_MANIFEST"] = str(self.data_dir / "content-set-urls.txt")
 
+        latest_manifest = None
+        latest_manifest_error = None
+        if action in {"full", "refresh-content", "change-content-set"} and env.get("PREPPERCACHE_ZIM_MODE", "full") == "full":
+            env["PREPPERCACHE_SKIP_INSTALLED_ZIMS"] = "1"
+            try:
+                latest_manifest = self.prepare_latest_curated_manifest(
+                    env.get("PREPPERCACHE_ZIM_PROFILE", "essential"),
+                    env.get("PREPPERCACHE_WIKIPEDIA_OPTION", "top-mini"),
+                )
+                env["PREPPERCACHE_JOB_ZIM_MANIFEST"] = str(latest_manifest)
+            except (RuntimeError, OSError, ValueError) as exc:
+                latest_manifest_error = str(exc)
+
         if resumed and action != "refresh-content":
             env["PREPPERCACHE_SKIP_INSTALLED_ZIMS"] = "1"
         if deferred_names:
@@ -3871,6 +4114,12 @@ class PortalState:
         result_message = None
 
         with self.apply_log_file.open("a", encoding="utf-8") as log_handle:
+            if latest_manifest_error:
+                log_handle.write(
+                    f"Current ZIM editions could not be checked ({latest_manifest_error}); using the curated pack URLs.\n"
+                )
+            elif latest_manifest is not None:
+                log_handle.write("Resolved dated pack entries to the newest catalog editions and skipped installed newer editions.\n")
             for index, (step, command) in enumerate(commands, start=1):
                 if index < start_index:
                     continue
@@ -3883,6 +4132,12 @@ class PortalState:
                 )
                 log_handle.write(f"\n== {step} ==\n")
                 log_handle.flush()
+                if command == ["__remove_older_zims__"]:
+                    try:
+                        result_message = self.remove_older_zim_editions(env, log_handle)
+                    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                        exit_code, error_message = 1, str(exc)
+                    break
                 if downgrade is not None and index == 1:
                     installed = {item["name"] for item in self.list_installed_zims()}
                     pending = [url for url in downgrade.get("urls", []) if Path(urlparse(url).path).name not in installed]
@@ -4869,6 +5124,12 @@ class PortalHandler(BaseHTTPRequestHandler):
         if path == "/api/content":
             self.send_json(self.portal_state.content_status())
             return
+        if path == "/api/content/older-editions":
+            try:
+                self.send_json(self.portal_state.older_zim_review())
+            except (RuntimeError, OSError) as exc:
+                self.send_json({"error": str(exc)}, status=409)
+            return
         if path == "/api/content/set":
             try:
                 plan, _ = self.portal_state.content_set_plan(query.get("profile", [""])[0])
@@ -5077,6 +5338,15 @@ class PortalHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": str(exc)}, status=400)
                 return
             except RuntimeError as exc:
+                self.send_json({"error": str(exc)}, status=409)
+                return
+            self.send_json(state, status=202)
+            return
+
+        if self.path == "/api/content/older-editions":
+            try:
+                state = self.portal_state.start_older_zim_cleanup(payload.get("review_id"))
+            except (ValueError, RuntimeError, OSError) as exc:
                 self.send_json({"error": str(exc)}, status=409)
                 return
             self.send_json(state, status=202)

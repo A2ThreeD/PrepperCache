@@ -2227,9 +2227,13 @@
         : total === 0 ? "No ZIM files queued." : "Preparing ZIM downloads…";
       const files = (state.active_downloads || []).map((file) => {
         const row = document.createElement("li");
+        row.className = "zim-download-row";
         row.style.overflowWrap = "anywhere";
-        row.textContent = window.describeZimDownload(file);
-        if (file.token) row.append(" ", window.zimSkipButton(file));
+        if (file.token) row.append(window.zimSkipButton(file));
+        else row.append(document.createElement("span"));
+        const description = document.createElement("span");
+        description.textContent = window.describeZimDownload(file);
+        row.append(description);
         return row;
       });
       document.getElementById("apply-zim-files").replaceChildren(...files);

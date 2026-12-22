@@ -432,6 +432,7 @@ class BrowserSmokeTests(unittest.TestCase):
         expect(panel).to_contain_text("1.0 KB/s")
         expect(panel).to_contain_text("about 18m left")
         expect(panel.get_by_role("button", name="Skip wiki.zim")).to_be_visible()
+        self.assertTrue(panel.locator(".zim-download-row").evaluate("row => row.firstElementChild.matches('button')"))
         expect(panel.get_by_role("progressbar")).to_have_attribute("value", "43.5")
 
     def test_download_progress_survives_navigation_and_clears(self):
@@ -451,6 +452,7 @@ class BrowserSmokeTests(unittest.TestCase):
             expect(panel).to_contain_text("1.0 MB of 3.0 MB")
             expect(panel).to_contain_text("1.0 MB/s")
             expect(panel).to_contain_text("about 2s left")
+        self.assertTrue(self.page.locator("#current-file-status .zim-download-row").evaluate("row => row.firstElementChild.matches('button')"))
         self.page.on("dialog", lambda dialog: dialog.accept())
         self.page.route("**/api/content/skip-download", lambda route: route.fulfill(status=202, json={}))
         with self.page.expect_request("**/api/content/skip-download") as skip:

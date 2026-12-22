@@ -43,6 +43,20 @@
 }
 
 [data-theme="charcoal-blue"] body { background: var(--bg-primary); }
+
+.zim-download-row {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  align-items: start;
+  gap: .55rem;
+  margin-top: .25rem;
+}
+
+.zim-download-row .button {
+  min-width: 0;
+  padding: .2rem .4rem;
+  font-size: .75rem;
+}
 [data-theme="charcoal-blue"] .sidebar,
 [data-theme="charcoal-blue"] .section-tabs { background: var(--bg-sidebar); }
 [data-theme="charcoal-blue"] .portal-home {

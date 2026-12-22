@@ -216,13 +216,26 @@ def main() -> None:
             target: url for target, url in targets.items()
             if not target.is_file() and not (args.library / target.name).is_file()
         }
-    total = len(targets)
     failures = []
     with (args.library / ".preppercache-zim-download.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.exit(1, "Another ZIM download is already running.\n")
+        # Recheck at transfer time so fallback manifests and saved retries
+        # cannot request an older copy after another job installs a newer one.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from app.preppercache_portal import dated_zim, latest_installed_editions
+        installed = {
+            path.name for root in {args.library, args.download_dir, args.wikipedia_dir}
+            for path in root.glob("*.zim") if path.is_file()
+        }
+        latest = latest_installed_editions(installed)
+        def superseded(target):
+            edition = dated_zim(target.name)
+            return edition is not None and latest.get(edition[0], edition[1]) > edition[1]
+        targets = {target: url for target, url in targets.items() if not superseded(target)}
+        total = len(targets)
         print(f"PROGRESS_DOWNLOAD_TOTAL|{total}", flush=True)
         print(f"PROGRESS_DOWNLOAD_FINISHED|0|{total}|", flush=True)
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:

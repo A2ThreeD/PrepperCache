@@ -61,6 +61,15 @@ else
     --wikipedia-choice "$WIKIPEDIA_OPTION"
 fi
 
+if [[ -z "${PREPPERCACHE_JOB_ZIM_MANIFEST:-}" && "$ZIM_MODE" == "full" ]]; then
+  resolved_manifest="$(mktemp)"
+  trap 'rm -f "$resolved_manifest"' EXIT
+  export PREPPERCACHE_SKIP_INSTALLED_ZIMS=1
+  python3 "$REPO_ROOT/scripts/resolve_zim_manifest.py" "$URL_FILE" "$resolved_manifest" \
+    --catalog-root "${PREPPERCACHE_ZIM_CATALOG_URL:-https://cdimage.debian.org/mirror/kiwix.org/zim/}"
+  URL_FILE="$resolved_manifest"
+fi
+
 install -d -m 0755 "$KIWIX_LIBRARY_DIR"
 install -d -m 0755 "$DOWNLOAD_LIBRARY_DIR"
 install -d -m 0755 "$DOWNLOAD_WIKIPEDIA_DIR"

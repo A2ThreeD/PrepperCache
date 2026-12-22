@@ -2168,6 +2168,7 @@
                 <button class="button" data-icon="☐" id="clear-local-zims-button" type="button">Clear All</button>
                 <button class="button" data-icon="✖" id="remove-local-zims-button" type="button">Remove Selected ZIMs</button>
                 <button class="button" data-icon="⌘" id="rebuild-library-button" type="button">Rebuild Kiwix Library</button>
+                <button class="button" id="remove-older-editions-button" type="button">Remove Older Editions…</button>
               </div>
             </details>
           </div>
@@ -2432,6 +2433,17 @@
         <button class="button" id="confirm-content-set" type="button" disabled>Apply Content Set</button>
       </div>
     </dialog>
+    <dialog class="card download-review" id="older-editions-review" aria-labelledby="older-editions-title">
+      <h2 id="older-editions-title">Review older editions</h2>
+      <p id="older-editions-space"></p>
+      <ul id="older-editions-list" class="log-panel"></ul>
+      <p>PrepperCache will verify the newer copies in Kiwix before freeing the space.</p>
+      <p id="older-editions-error" role="alert"></p>
+      <div class="actions">
+        <form method="dialog"><button class="button" id="older-editions-cancel">Cancel</button></form>
+        <button class="button" id="older-editions-confirm" type="button">Remove Older Editions</button>
+      </div>
+    </dialog>
     <dialog class="card download-review" id="download-review" aria-labelledby="download-review-title">
       <form method="dialog">
         <h2 id="download-review-title">Review download</h2>
@@ -2623,8 +2635,12 @@
       document.getElementById("progress-fill").style.width = `${percent}%`;
       const rows = (apply.active_downloads || []).map((file) => {
         const row = document.createElement("div");
-        row.textContent = window.describeZimDownload(file);
-        if (file.token) row.append(" ", window.zimSkipButton(file));
+        row.className = "zim-download-row";
+        if (file.token) row.append(window.zimSkipButton(file));
+        else row.append(document.createElement("span"));
+        const description = document.createElement("span");
+        description.textContent = window.describeZimDownload(file);
+        row.append(description);
         return row;
       });
       document.getElementById("current-file-status").replaceChildren(...rows);
@@ -2647,6 +2663,7 @@
       document.getElementById("clear-local-zims-button").disabled = running;
       document.getElementById("refresh-content-button").disabled = running;
       document.getElementById("rebuild-library-button").disabled = running || applyActionPending;
+      document.getElementById("remove-older-editions-button").disabled = running || applyActionPending;
       updateFileButtons();
       if (filesRebuildRequested && apply.action === "rebuild-library") {
         const rejected = apply.rejected_zim_names || [];
@@ -4882,12 +4899,22 @@
       const installedByName = new Map(
         (currentContent.installed_items || []).map((item) => [item.name, item])
       );
+      const edition = (name) => /^(.+)_([0-9]{4}-(?:0[1-9]|1[0-2])[a-z]?)\.zim$/i.exec(name);
+      const latestByTitle = new Map();
+      for (const item of installedByName.values()) {
+        const match = edition(item.name);
+        if (match && (!latestByTitle.has(match[1]) || match[2] > latestByTitle.get(match[1]).version)) {
+          latestByTitle.set(match[1], { version: match[2], item });
+        }
+      }
       const selectedPaths = new Set(currentContent.custom_selected_paths || []);
 
       return {
         ...catalog,
         items: (catalog.items || []).map((item) => {
-          const installed = installedByName.get(item.name);
+          const match = edition(item.name);
+          const newest = match && latestByTitle.get(match[1]);
+          const installed = installedByName.get(item.name) || (newest && newest.version >= match[2] ? newest.item : null);
           return {
             ...item,
             installed: Boolean(installed),
@@ -5626,6 +5653,58 @@
       }, delayMs);
     }
 
+    async function reviewOlderZimEditions() {
+      const endpoint = "/api/content/older-editions";
+      const dialog = document.getElementById("older-editions-review");
+      const open = document.getElementById("remove-older-editions-button");
+      const confirm = document.getElementById("older-editions-confirm");
+      const cancel = document.getElementById("older-editions-cancel");
+      const errorNote = document.getElementById("older-editions-error");
+      open.disabled = true;
+      try {
+        const response = await fetch(endpoint);
+        const review = await response.json();
+        if (!response.ok) throw new Error(review.error || "Unable to review older editions.");
+        if (!review.entries.length) {
+          document.getElementById("content-library-note").textContent =
+            "No older editions with a newer indexed copy are available to remove.";
+          return;
+        }
+        document.getElementById("older-editions-space").textContent =
+          `Remove ${review.entries.length} files and reclaim up to ${formatBytes(review.size_bytes)}.`;
+        document.getElementById("older-editions-list").replaceChildren(...review.entries.map((entry) => {
+          const row = document.createElement("li");
+          row.textContent = `Remove ${entry.name} · ${formatBytes(entry.size_bytes)} · Keep ${entry.keep}`;
+          return row;
+        }));
+        errorNote.textContent = "";
+        confirm.disabled = false;
+        confirm.onclick = async () => {
+          confirm.disabled = true;
+          cancel.disabled = true;
+          try {
+            const response = await fetch(endpoint, {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ review_id: review.review_id })
+            });
+            const job = await response.json();
+            if (!response.ok) throw new Error(job.error || "Unable to start removal.");
+            dialog.close();
+            renderApplyState(job);
+          } catch (error) {
+            errorNote.textContent = error.message;
+          } finally {
+            cancel.disabled = false;
+          }
+        };
+        dialog.showModal();
+      } catch (error) {
+        document.getElementById("content-library-note").textContent = error.message;
+      } finally {
+        open.disabled = latestContentApply?.status === "running";
+      }
+    }
+
     async function removeLocalZims() {
       const selected = Array.from(document.querySelectorAll(".local-zim-checkbox:checked"))
         .map((checkbox) => checkbox.value);
@@ -6028,6 +6107,7 @@
     });
     document.getElementById("refresh-content-button").addEventListener("click", () => triggerApplyAction("refresh-content"));
     document.getElementById("rebuild-library-button").addEventListener("click", () => triggerApplyAction("rebuild-library"));
+    document.getElementById("remove-older-editions-button").addEventListener("click", reviewOlderZimEditions);
     document.getElementById("refresh-maps-button").addEventListener("click", refreshMapsList);
     document.getElementById("refresh-storage-button").addEventListener("click", refreshStoragePanel);
     document.getElementById("refresh-files-button").addEventListener("click", loadFilesPanelData);
