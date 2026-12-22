@@ -1,0 +1,64 @@
+<!doctype html>
+<!-- PrepperCache
+     Copyright (c) 2026 Aaron Morris / A2ThreeD.
+     Offline mobile connection guide. SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect a phone or tablet · PrepperCache</title>
+  <link rel="stylesheet" href="/theme.css">
+  <script src="/theme.js"></script>
+  <style>
+    body { margin: 0; background: var(--bg-primary, #edf5f3); color: var(--text-primary, #172b2d);
+      font: 1rem/1.55 system-ui, sans-serif; overflow-wrap: anywhere; }
+    main { max-width: 44rem; margin: auto; padding: 1.25rem; }
+    a { color: var(--accent-primary, #006e68); }
+    h1, h2 { line-height: 1.2; }
+    h1 { font-size: clamp(1.6rem, 5vw, 2.2rem); }
+    h2 { font-size: 1.2rem; margin: 0; }
+    section { background: var(--bg-card, white); padding: 1.1rem; border-radius: 8px;
+      border: 1px solid var(--border-primary, #a9bfbb); margin-block: 1rem; }
+    ol { padding-left: 1.35rem; }
+    li + li { margin-top: .65rem; }
+    section > :last-child { margin-bottom: 0; }
+    code { font-size: .95em; }
+    @media print { body, section { background: white; color: black; } a { color: inherit; } }
+  </style>
+</head>
+<body>
+<main>
+  <a href="/">← PrepperCache Home</a>
+  <h1>Connect a phone or tablet</h1>
+  <p>On a computer that can open PrepperCache, choose <strong>Connect a phone or tablet</strong> on Home or open the <a href="/admin/#dashboard">Settings dashboard</a>. The QR code opens the portal. Join the right Wi-Fi network first.</p>
+  <section>
+    <h2>Using your home network</h2>
+    <ol>
+      <li>Connect the phone to your main Wi-Fi. The Pi can use Wi-Fi or an Ethernet cable to the same router. Guest Wi-Fi may block access to other devices.</li>
+      <li>On the computer, select <strong>Local network</strong>. If there are several addresses, start with the one that works on your computer.</li>
+      <li>Point the phone’s camera at the QR code and tap the link. You can also type the address shown below it into your browser, including <code>http://</code>.</li>
+    </ol>
+    <p>If the hostname (usually <code>http://preppercache.local/</code>) fails, try the numeric address. It can change after a restart.</p>
+  </section>
+  <section>
+    <h2>Using the Pi’s own hotspot</h2>
+    <ol>
+      <li>On the computer, check that the hotspot is running. Its name and address appear on the dashboard. You can check the Wi-Fi settings in <a href="/admin/#wifi">Settings → WiFi</a>.</li>
+      <li>In your phone’s Wi-Fi settings, join the hotspot (normally <strong>PrepperCache</strong>) using its Wi-Fi password. If prompted, choose to stay connected even without internet access.</li>
+      <li>Select <strong>Hotspot</strong> on the dashboard and scan its code, or type its address in the phone’s browser. The default is <code>http://10.10.10.10/</code>.</li>
+    </ol>
+    <p>The hotspot address only works while connected to that network. If you already use your home network, you can leave the hotspot off.</p>
+  </section>
+  <section>
+    <h2>Still can’t connect?</h2>
+    <ol>
+      <li>Check the phone’s Wi-Fi name again. Temporarily turn off mobile data to keep the phone on Wi-Fi. If you use a VPN, check whether it allows local network connections.</li>
+      <li>Open the address in a browser such as Safari or Chrome. Check whether it changed <code>http://</code> to <code>https://</code>. The default installation serves HTTP.</li>
+      <li>Try adding <code>build-info.json</code> after the final slash of the numeric address. If version information appears, the phone can reach the Pi. Reload Home in a new browser tab.</li>
+      <li>If the request times out, try the same address on the laptop using the phone’s Wi-Fi network. Ask the network owner whether guest or device isolation blocks access to the Pi.</li>
+    </ol>
+    <p>Restore mobile data after testing. If you need help, share the phone model, browser, exact error, which network you tried and whether the version check worked. Keep passwords private.</p>
+  </section>
+</main>
+</body>
+</html>

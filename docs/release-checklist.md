@@ -32,6 +32,19 @@ bash scripts/check.sh --live http://preppercache.local
 
 Use the hardware checklist below to verify OS installation, access-point behavior, and real downloads on a Raspberry Pi.
 
+## Existing Pi upgrade
+
+Use a spare card and the tagged candidate before publication. Check both v1.0.0 and v1.0.1. The normal launcher resolves GitHub’s latest published release, so it cannot select an unpublished candidate.
+
+1. Record the starting version, Wi-Fi and drive selections, GPIO settings, admin protection, existing ZIM and PMTiles sizes and an interrupted partial file. Confirm an active job blocks the upgrade.
+2. With jobs idle, verify backup permissions, the version in Settings → About, login, hotspot, GPIO, a Kiwix article and a map. Check that the existing files and drive selections survived. Test the stock v1.0.0 Nginx migration separately.
+3. Exercise a failed health check on a disposable installation. Verify the old checkout, Nginx site, settings, web files and portal return. Keep private backups off public issues.
+4. Include the [v1.0.2 release notes](release-v1.0.2.md) in the GitHub release. Once published, run the README command on a spare installation and confirm a second run reports the current version.
+
+## Browser updates on v1.0.2 and later
+
+On a spare Pi with an earlier browser-capable release, verify that **Settings → System → Software Updates** has daily checks off initially. Check once online, then offline. Confirm that the saved notes remain visible and a failed check prevents installation. Check again online, cancel once and verify the Pi still runs the earlier release. Confirm a running transfer blocks installation. With jobs idle, install the approved version and watch the independent service with `sudo journalctl -fu preppercache-software-update.service`. Confirm reconnection, admin login, the installed version, and retained content and settings. Repeat with password protection off. Check a failed deployment and a successful rollback on a disposable card.
+
 ## Fresh Pi Setup
 
 1. Clone the repository on the Pi:

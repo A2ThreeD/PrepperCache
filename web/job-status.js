@@ -4,6 +4,58 @@
  * Shared progress panel for the offline portal.
  */
 (() => {
+  const bytes = (value) => {
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let i = 0;
+    while (value >= 1024 && i < units.length - 1) { value /= 1024; i++; }
+    return `${value.toFixed(i ? 1 : 0)} ${units[i]}`;
+  };
+
+  window.describeZimDownload = ({ filename, downloaded_bytes: done = 0, total_bytes: size, bytes_per_second: rate }) => {
+    const parts = [filename];
+    if (size) parts.push(`${bytes(done)} of ${bytes(size)} (${(100 * done / size).toFixed(1)}%)`);
+    else if (done) parts.push(`${bytes(done)} received`);
+    if (rate > 0) {
+      parts.push(`${bytes(rate)}/s`);
+      if (size > done) {
+        const seconds = Math.ceil((size - done) / rate);
+        const eta = seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`
+          : seconds >= 60 ? `${Math.ceil(seconds / 60)}m` : `${seconds}s`;
+        parts.push(`about ${eta} left`);
+      }
+    } else parts.push(done ? "Waiting for data…" : "Connecting…");
+    return parts.join(" · ");
+  };
+
+  const pending = new Set();
+  window.zimSkipButton = (file) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button";
+    button.textContent = pending.has(file.token) ? "Skipping…" : "Skip file";
+    button.disabled = pending.has(file.token);
+    button.setAttribute("aria-label", `Skip ${file.filename}`);
+    button.onclick = async () => {
+      if (!confirm(`Skip ${file.filename} and continue? Any partial download will be kept for later.`)) return;
+      pending.add(file.token);
+      button.disabled = true;
+      button.textContent = "Skipping…";
+      try {
+        const response = await fetch("/api/content/skip-download", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: file.token }),
+        });
+        if (!response.ok) throw new Error((await response.json()).error || "Unable to skip this file.");
+      } catch (error) {
+        pending.delete(file.token);
+        button.disabled = false;
+        button.textContent = "Skip file";
+        alert(error.message);
+      }
+    };
+    return button;
+  };
+
   const start = () => {
     if (window.top !== window || document.getElementById("preppercache-job-status")) return;
     const host = document.createElement("div");
@@ -123,14 +175,15 @@
     function displayJob(state, map) {
       if (!state) return null;
       const indexWarning = !map && state.indexWarning;
-      const problem = state.status === "failed" || (state.status === "succeeded" && (state.download_failed > 0 || indexWarning));
+      const skipped = state.skipped_download_names || [];
+      const problem = state.status === "failed" || (state.status === "succeeded" && (state.download_failed > 0 || skipped.length || indexWarning));
       if (state.status !== "running" && !(problem && Date.now() - Date.parse(state.finished_at) < 45000)) return null;
       const setup = !map && state.action === "full";
       const title = map ? "Offline maps" : setup ? "PrepperCache installation" : "Offline content";
       if (problem) {
         const failed = Number(state.download_failed);
-        const summary = indexWarning || state.error || `Finished with ${failed} failed download${failed === 1 ? "" : "s"}.`;
-        const filenames = state.failed_download_names || [];
+        const summary = indexWarning || state.error || (skipped.length ? `Finished with ${skipped.length} skipped and ${failed || 0} failed.` : "") || `Finished with ${failed} failed download${failed === 1 ? "" : "s"}.`;
+        const filenames = [...(state.failed_download_names || []), ...skipped];
         const files = filenames.slice(0, 2).join(", ");
         const more = filenames.length > 2 ? ` and ${filenames.length - 2} more` : "";
         return { title, detail: files ? `${summary} ${files}${more}` : summary, problem: true, href: map ? "/admin/#maps" : "/admin/#content-log" };
@@ -138,7 +191,7 @@
       const percent = map && state.total_files && state.current_index && Number.isFinite(state.current_percent)
         ? Math.floor(((state.current_index - 1) * 100 + state.current_percent) / state.total_files)
         : state.progress_percent;
-      const files = (state.active_downloads || []).map((file) => file.filename);
+      const files = (state.active_downloads || []).map(window.describeZimDownload);
       const count = state.downloads_active && state.download_total
         ? `${state.download_current || 0} of ${state.download_total} files processed` : "";
       const mapName = state.current_label || state.current_file;

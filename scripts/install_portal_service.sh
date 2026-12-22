@@ -26,6 +26,9 @@ install -d -m 0755 "$PREPPERCACHE_ROOT/app"
 install -d -m 0755 "$PREPPERCACHE_DATA_ROOT"
 install -m 0755 "$REPO_ROOT/app/preppercache_portal.py" "$PREPPERCACHE_ROOT/app/preppercache_portal.py"
 
+install -m 0644 "$REPO_ROOT/app/software_updates.py" "$PREPPERCACHE_ROOT/app/software_updates.py"
+install -m 0644 "$REPO_ROOT/scripts/upgrade.py" "$PREPPERCACHE_ROOT/app/upgrade.py"
+
 cat > /etc/systemd/system/preppercache-portal.service <<EOF
 [Unit]
 Description=PrepperCache portal API

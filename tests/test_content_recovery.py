@@ -99,3 +99,38 @@ class ContentRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "already running"):
             self.state.recover_interrupted_apply(manual=True)
         self.state.launch_apply.assert_not_called()
+
+    def test_long_download_progress_and_scoped_skip(self):
+        token = "a" * 32
+        self.state.apply_log_file.write_text(
+            "Downloading wiki.zim\nPROGRESS_DOWNLOAD_TOTAL|44\n"
+            "PROGRESS_DOWNLOAD_FILE|44|44|wiki.zim\n"
+            f"PROGRESS_DOWNLOAD_TOKEN|{token}|wiki.zim\n"
+            "PROGRESS_DOWNLOAD_FINISHED|43|44|other.zim\n"
+            + "PROGRESS_DOWNLOAD_BYTES|59|116|wiki.zim\n" * 300
+        )
+        self.state.skip_dir = self.state.data_dir
+        state = self.state.save_apply_state({
+            "status": "running", "action": "full", "current_step_index": 5, "total_steps": 8,
+            "step": "Downloading selected Kiwix content",
+        })
+        self.assertEqual(state["log_tail"], ["Downloading wiki.zim"])
+        self.state.download_samples = {"wiki.zim": (90, 116, 2)}
+        updated = self.state.load_apply_state()
+        self.assertGreater(updated["progress_percent"], state["progress_percent"])
+        self.assertEqual(updated["active_downloads"][0]["bytes_per_second"], 2)
+        with self.assertRaises(ValueError):
+            self.state.skip_download("b" * 32)
+        self.state.skip_download(token)
+        self.assertTrue((self.state.skip_dir / token).exists())
+        with self.state.apply_log_file.open("a") as log:
+            log.write("PROGRESS_DOWNLOAD_SKIPPED|wiki.zim\nPROGRESS_DOWNLOAD_FINISHED|44|44|wiki.zim\n")
+        with self.assertRaises(ValueError):
+            self.state.skip_download(token)
+        result = self.state.save_apply_state({"status": "succeeded", "step": None})
+        self.assertEqual(result["download_failed"], 0)
+        self.assertEqual(result["skipped_download_names"], ["wiki.zim"])
+        self.assertIsNone(self.state.recover_interrupted_apply())
+        self.state.load_map_sync_state = Mock(return_value={"status": "idle"})
+        self.state.recover_interrupted_apply(manual=True)
+        self.assertEqual(self.state.launch_apply.call_args.kwargs["retry_names"], ["wiki.zim"])

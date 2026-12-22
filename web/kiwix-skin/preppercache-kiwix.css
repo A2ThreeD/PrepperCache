@@ -1,0 +1,35 @@
+/*
+ * PrepperCache
+ * Copyright (c) 2026 Aaron Morris / A2ThreeD.
+ * Theme colors for the Kiwix library and search pages.
+ */
+
+html[data-theme="charcoal-blue"] body,
+html[data-theme="charcoal-blue"] .kiwixNav,
+html[data-theme="charcoal-blue"] .kiwixNav__filters,
+html[data-theme="charcoal-blue"] .results,
+html[data-theme="charcoal-blue"] .results ul,
+html[data-theme="charcoal-blue"] .results li {
+  background-color: var(--bg-primary) !important;
+  color: var(--text-primary) !important;
+}
+
+html[data-theme="charcoal-blue"] a {
+  color: var(--accent-primary) !important;
+}
+
+html[data-theme="charcoal-blue"] input,
+html[data-theme="charcoal-blue"] select,
+html[data-theme="charcoal-blue"] button {
+  background-color: var(--bg-secondary) !important;
+  color: var(--text-primary) !important;
+  border-color: var(--border-primary) !important;
+}
+
+html[data-theme="charcoal-blue"] input:focus-visible,
+html[data-theme="charcoal-blue"] select:focus-visible,
+html[data-theme="charcoal-blue"] button:focus-visible,
+html[data-theme="charcoal-blue"] a:focus-visible {
+  outline: 3px solid var(--accent-primary);
+  outline-offset: 2px;
+}

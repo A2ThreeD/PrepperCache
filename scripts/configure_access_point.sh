@@ -31,6 +31,11 @@ if [[ "${PREPPERCACHE_AP_ENABLED:-0}" != "1" ]]; then
   systemctl disable hostapd 2>/dev/null || true
   systemctl disable dnsmasq 2>/dev/null || true
   systemctl disable preppercache-ap-network.service 2>/dev/null || true
+  rm -f /etc/NetworkManager/conf.d/90-preppercache-ap.conf
+  if command -v nmcli >/dev/null 2>&1; then
+    nmcli general reload conf 2>/dev/null || true
+    nmcli device set "${PREPPERCACHE_AP_INTERFACE:-wlan0}" managed yes 2>/dev/null || true
+  fi
   exit 0
 fi
 
@@ -42,13 +47,20 @@ fi
 : "${PREPPERCACHE_AP_DHCP_LEASE:=12h}"
 : "${PREPPERCACHE_AP_PASSPHRASE:=prepperlocal}"
 
+if [[ ! "$PREPPERCACHE_AP_INTERFACE" =~ ^[a-zA-Z0-9_.-]+$ || "$PREPPERCACHE_AP_INTERFACE" == "lo" ]]; then
+  echo "PREPPERCACHE_AP_INTERFACE must be a valid network interface name."
+  exit 1
+fi
+
 if [[ ${#PREPPERCACHE_AP_PASSPHRASE} -lt 8 || ${#PREPPERCACHE_AP_PASSPHRASE} -gt 63 ]]; then
   echo "PREPPERCACHE_AP_PASSPHRASE must be between 8 and 63 characters."
   exit 1
 fi
 
 echo "Installing access point packages..."
-apt install -y hostapd dnsmasq
+if ! command -v hostapd >/dev/null 2>&1 || ! command -v dnsmasq >/dev/null 2>&1; then
+  apt install -y hostapd dnsmasq
+fi
 
 echo "Stopping services before reconfiguration..."
 systemctl stop hostapd || true
@@ -61,6 +73,18 @@ fi
 
 install -d -m 0755 /etc/hostapd
 install -d -m 0755 /etc/dnsmasq.d
+install -d -m 0755 /etc/NetworkManager/conf.d
+
+# Keep NetworkManager from reclaiming wlan0 after the AP address is assigned.
+cat > /etc/NetworkManager/conf.d/90-preppercache-ap.conf <<EOF
+[device-preppercache-ap]
+match-device=interface-name:$PREPPERCACHE_AP_INTERFACE
+managed=0
+EOF
+if command -v nmcli >/dev/null 2>&1; then
+  nmcli general reload conf
+  nmcli device set "$PREPPERCACHE_AP_INTERFACE" managed no || true
+fi
 
 cat > /etc/hostapd/hostapd.conf <<EOF
 country_code=$PREPPERCACHE_AP_COUNTRY
@@ -86,7 +110,7 @@ EOF
 
 cat > /etc/dnsmasq.d/preppercache-ap.conf <<EOF
 interface=$PREPPERCACHE_AP_INTERFACE
-bind-interfaces
+bind-dynamic
 domain-needed
 bogus-priv
 dhcp-range=$PREPPERCACHE_AP_DHCP_START,$PREPPERCACHE_AP_DHCP_END,$PREPPERCACHE_AP_NETMASK,$PREPPERCACHE_AP_DHCP_LEASE
@@ -101,13 +125,12 @@ Description=Configure PrepperCache AP network interface
 Before=hostapd.service dnsmasq.service
 Wants=network-pre.target
 After=network-pre.target
+After=NetworkManager.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/sbin/ip link set $PREPPERCACHE_AP_INTERFACE down
-ExecStart=/usr/sbin/ip addr flush dev $PREPPERCACHE_AP_INTERFACE
-ExecStart=/usr/sbin/ip addr add $PREPPERCACHE_AP_ADDRESS/$PREPPERCACHE_AP_CIDR dev $PREPPERCACHE_AP_INTERFACE
 ExecStart=/usr/sbin/ip link set $PREPPERCACHE_AP_INTERFACE up
+ExecStart=/usr/sbin/ip address replace $PREPPERCACHE_AP_ADDRESS/$PREPPERCACHE_AP_CIDR dev $PREPPERCACHE_AP_INTERFACE
 RemainAfterExit=yes
 
 [Install]

@@ -61,6 +61,11 @@ class BrowserSmokeTests(unittest.TestCase):
         fixture = {
             "/api/admin/session": {"enabled": False, "authenticated": True},
             "/api/state": {"setup_complete": self.completed_setup, "profile": {}, "storage": {"disk": disk}},
+            "/api/connections": {
+                "hostname": "cabin.local",
+                "lan": [{"interface": "eth0", "address": "192.168.4.28"}],
+                "hotspot": {"enabled": True, "ssid": "Cabin Wi-Fi", "address": "10.7.0.1", "configured": "10.7.0.1"},
+            },
             "/api/apply": self.jobs,
             "/api/maps/sync": {"status": "idle"},
             "/api/content": {"mode": "full", "profile": self.content_profile, "installed_count": 4, "automatic_updates": {"enabled": False}},
@@ -308,6 +313,64 @@ class BrowserSmokeTests(unittest.TestCase):
             expect(section.get_by_role("status")).to_contain_text("Kiwix library rebuild started")
         self.assertEqual(uploaded, [b"example archive", b"example archive"])
 
+    def test_software_check_review_install_and_reconnect(self):
+        state = {"installed": "v1.0.2", "job": {}, "automatic": False}
+        actions = []
+        def software(route):
+            action = route.request.url.rsplit("/", 1)[-1]
+            if route.request.method == "POST":
+                body = route.request.post_data_json
+                actions.append((action, body))
+                if action == "check":
+                    state.update(available=True, latest="v1.0.3", checked=1800000000, notes="New feature <script>text</script>")
+                elif action == "schedule":
+                    state.update(automatic=body["automatic"])
+                elif action == "install":
+                    state.update(job={"target": "v1.0.3", "status": "running", "percent": 42, "message": "Backing up…"})
+            elif state["job"].get("status") == "running":
+                state["job"]["status"] = "restarting"
+                route.fulfill(status=502, body="Portal restarting")
+                return
+            elif state["job"].get("status") == "restarting":
+                state.update(installed="v1.0.3", available=False,
+                             job={"status": "succeeded", "updated": 1800000020, "message": "Installed."})
+            route.fulfill(json=state)
+        self.page.route(re.compile(r"/api/software-update(?:/[^/]+)?$"), software)
+        self.page.goto(self.origin + "/admin/#system")
+        panel = self.page.locator("#software-updates")
+        expect(panel.locator("#software-installed")).to_have_text("v1.0.2")
+        expect(panel.locator("#software-install")).to_be_disabled()
+        panel.get_by_role("checkbox").check()
+        expect(panel.get_by_role("checkbox")).to_be_checked()
+        panel.get_by_role("button", name="Check for Updates").click()
+        expect(panel.locator("#software-status")).to_have_text("Update available")
+        panel.get_by_role("button", name="View Release Notes").click()
+        expect(panel.locator("#software-notes")).to_contain_text("<script>text</script>")
+        expect(panel.locator("#software-confirm")).to_be_hidden()
+        panel.get_by_role("button", name="Close").click()
+        panel.get_by_role("button", name="Install Update").click()
+        panel.get_by_role("button", name="Cancel").click()
+        self.assertEqual([a for a, _ in actions], ["schedule", "check"])
+        panel.get_by_role("button", name="Install Update").click()
+        panel.get_by_role("button", name="Install v1.0.3").click()
+        expect(panel.get_by_role("progressbar")).to_have_attribute("value", "42")
+        expect(panel.locator("#software-message")).to_contain_text("Reconnecting")
+        expect(panel.locator("#software-installed")).to_have_text("v1.0.3", timeout=10000)
+        expect(panel.locator("#software-status")).to_have_text("Up to date")
+        self.assertEqual(actions[-1], ("install", {"version": "v1.0.3", "confirmed": True}))
+        self.assertTrue(panel.evaluate("el => el.scrollWidth <= el.clientWidth"))
+
+    def test_software_offline_and_busy(self):
+        state = {"installed": "v1.0.2", "latest": "v1.0.3", "available": True, "busy": True}
+        self.page.route(re.compile(r"/api/software-update(?:/[^/]+)?$"), lambda route: route.fulfill(json=state))
+        self.page.goto(self.origin + "/admin/#system")
+        expect(self.page.locator("#software-message")).to_contain_text("active jobs")
+        expect(self.page.locator("#software-install")).to_be_disabled()
+        state.update(busy=False, error="Cannot reach GitHub. Check the Pi’s internet connection.")
+        self.page.locator("#software-check").click()
+        expect(self.page.locator("#software-message")).to_contain_text("internet connection")
+        expect(self.page.locator("#software-install")).to_be_disabled()
+
     def test_settings_opens_dashboard_and_phone_menu_navigates(self):
         self.page.goto(self.origin + "/admin/")
         expect(self.page.get_by_role("heading", name="Welcome to PrepperCache")).to_be_visible()
@@ -320,17 +383,79 @@ class BrowserSmokeTests(unittest.TestCase):
         expect(navigation).to_be_hidden()
         expect(self.page.get_by_role("heading", name="About PrepperCache")).to_be_visible()
 
+    def test_mobile_connections_and_offline_help(self):
+        self.page.goto(self.origin)
+        expect(self.page.locator("[data-connections]")).to_have_count(0)
+        self.page.goto(self.origin + "/admin/")
+        self.page.locator(".mobile-connect h2").wait_for()
+        panel = self.page.locator("[data-connections]")
+        expect(panel.locator("figcaption")).to_have_text("http://192.168.4.28/")
+        qr = panel.locator("img")
+        expect(qr).to_be_visible()
+        expect(qr).to_have_attribute("src", re.compile("^data:image/svg"))
+        first = qr.get_attribute("src")
+        panel.get_by_role("radio", name=re.compile("Hotspot")).check()
+        expect(panel.locator("figcaption")).to_have_text("http://10.7.0.1/")
+        self.assertNotEqual(first, qr.get_attribute("src"))
+        expect(panel.locator(".connect-help")).to_contain_text("Cabin Wi-Fi")
+        panel.get_by_role("radio", name=re.compile("Hostname")).check()
+        expect(panel.locator("figcaption")).to_have_text("http://cabin.local/")
+        self.assertTrue(panel.evaluate("el => el.scrollWidth <= el.clientWidth"))
+        panel.get_by_role("link").click()
+        expect(self.page.get_by_role("heading", name="Still can’t connect?")).to_be_visible()
+        self.page.goto(self.origin + "/admin/")
+        expect(panel.locator("figcaption")).to_have_text("http://192.168.4.28/")
+        self.assertTrue(panel.evaluate("el => el.scrollWidth <= el.clientWidth"))
+
+    def test_disabled_hotspot_has_no_qr_option(self):
+        self.page.route("**/api/connections", lambda route: route.fulfill(json={
+            "hostname": "cache.local", "lan": [],
+            "hotspot": {"enabled": False, "address": None, "configured": "10.10.10.10"},
+        }))
+        self.page.goto(self.origin + "/admin/")
+        panel = self.page.locator("[data-connections]")
+        expect(panel.locator("figcaption")).to_have_text("http://cache.local/")
+        expect(panel.get_by_role("radio")).to_have_count(1)
+        expect(panel).to_contain_text("Off (configured address 10.10.10.10)")
+
+    def test_first_run_download_progress(self):
+        self.completed_setup = False
+        self.jobs = {
+            "status": "running", "action": "full", "downloads_active": True,
+            "download_current": 43, "download_total": 44, "download_units": 43.5,
+            "active_downloads": [{"filename": "wiki.zim", "downloaded_bytes": 1048576,
+                                  "total_bytes": 2097152, "bytes_per_second": 1024, "token": "a" * 32}],
+        }
+        self.page.goto(self.origin)
+        panel = self.page.locator("#apply-zim-progress")
+        expect(panel).to_be_visible()
+        expect(panel).to_contain_text("1.0 KB/s")
+        expect(panel).to_contain_text("about 18m left")
+        expect(panel.get_by_role("button", name="Skip wiki.zim")).to_be_visible()
+        expect(panel.get_by_role("progressbar")).to_have_attribute("value", "43.5")
+
     def test_download_progress_survives_navigation_and_clears(self):
         self.jobs = {
             "status": "running", "action": "full", "progress_percent": 62,
             "step": "Downloading selected Kiwix content", "downloads_active": True,
             "download_current": 2, "download_total": 8,
+            "active_downloads": [{"filename": "wiki.zim", "downloaded_bytes": 1048576,
+                                  "total_bytes": 3145728, "bytes_per_second": 1048576, "token": "a" * 32}],
         }
         self.page.goto(self.origin + "/admin/#content")
         expect(self.page.locator("#content-library-details")).to_be_hidden()
         expect(self.page.locator("#content-progress-shell")).to_be_visible()
         popup = self.page.locator("#preppercache-job-status aside")
         expect(popup).to_contain_text("62%")
+        for panel in (popup, self.page.locator("#current-file-status")):
+            expect(panel).to_contain_text("1.0 MB of 3.0 MB")
+            expect(panel).to_contain_text("1.0 MB/s")
+            expect(panel).to_contain_text("about 2s left")
+        self.page.on("dialog", lambda dialog: dialog.accept())
+        self.page.route("**/api/content/skip-download", lambda route: route.fulfill(status=202, json={}))
+        with self.page.expect_request("**/api/content/skip-download") as skip:
+            self.page.get_by_role("button", name="Skip wiki.zim").click()
+        self.assertEqual(skip.value.post_data_json, {"token": "a" * 32})
         self.page.goto(self.origin)
         expect(popup).to_contain_text("62%")
         self.jobs = {"status": "succeeded", "action": "full"}

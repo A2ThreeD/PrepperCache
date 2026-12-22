@@ -4,8 +4,11 @@
      Offline portal interface. -->
 <html lang="en">
 <head>
+  <script src="/job-status.js"></script>
   <link rel="stylesheet" href="/theme.css">
   <script src="/theme.js"></script>
+  <script defer src="/uqr.js"></script>
+  <script defer src="/connections.js"></script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PrepperCache</title>
@@ -2216,16 +2219,17 @@
       meter.hidden = !total;
       if (total) {
         meter.max = total;
-        meter.value = processed;
+        meter.value = state.download_units ?? processed;
       }
       const failures = state.download_failed ? ` · ${state.download_failed} failed` : "";
       document.getElementById("apply-zim-summary").textContent = total
         ? `${processed} of ${total} ZIM files processed${failures}`
         : total === 0 ? "No ZIM files queued." : "Preparing ZIM downloads…";
-      const files = (state.active_downloads || []).map(({ filename, downloaded_bytes, total_bytes }) => {
+      const files = (state.active_downloads || []).map((file) => {
         const row = document.createElement("li");
-        row.textContent = total_bytes ? `${filename} · ${formatBytes(downloaded_bytes)} of ${formatBytes(total_bytes)}`
-          : downloaded_bytes ? `${filename} · ${formatBytes(downloaded_bytes)} downloaded` : `${filename} · Starting…`;
+        row.style.overflowWrap = "anywhere";
+        row.textContent = window.describeZimDownload(file);
+        if (file.token) row.append(" ", window.zimSkipButton(file));
         return row;
       });
       document.getElementById("apply-zim-files").replaceChildren(...files);
@@ -2239,6 +2243,9 @@
         : "Waiting to start.";
       if (state.status !== "running" && state.failed_download_names?.length) {
         applyStatusText.textContent += ` Failed files: ${state.failed_download_names.join(", ")}.`;
+      }
+      if (state.skipped_download_names?.length) {
+        applyStatusText.textContent += ` Skipped: ${state.skipped_download_names.join(", ")}.`;
       }
       renderZimProgress(state);
       applyLogText.textContent = state.log_tail && state.log_tail.length
@@ -2483,8 +2490,8 @@
         const payload = await response.json();
         renderApplyState(payload);
         if (payload.status === "succeeded") {
-          showMessage(payload.download_failed
-            ? "Setup finished with some missing downloads. Retry them in Settings → Content → Add More Content."
+          showMessage(payload.download_failed || payload.skipped_download_names?.length
+            ? "Setup finished with some missing downloads. Retry them in Settings → Content → Resume Content Download."
             : "Setup finished. You can go to Home when you are ready.");
           renderMode({ setup_complete: latestSetupComplete || true });
         } else if (payload.status === "failed") {
@@ -2660,6 +2667,5 @@
 
     initialize();
   </script>
-  <script defer src="/job-status.js"></script>
 </body>
 </html>

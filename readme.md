@@ -4,13 +4,16 @@
 
 PrepperCache is an offline-first Raspberry Pi project for serving emergency preparedness, medical, survival, and general reference material on a local network.
 
-[PrepperCache v1.0.1](https://github.com/A2ThreeD/PrepperCache/releases/tag/v1.0.1) serves an offline Kiwix library and maps from one local dashboard. The Settings page manages content, storage, Wi-Fi access, and optional GPIO accessories.
+[PrepperCache](https://github.com/A2ThreeD/PrepperCache/releases/latest) serves an offline Kiwix library and maps from one local dashboard. The Settings page manages content, storage, Wi-Fi access, and optional GPIO accessories.
+
+**Already running PrepperCache?** [Update an existing installation](#update-an-existing-installation) · [v1.0.2 release notes](docs/release-v1.0.2.md)
 
 ## Current Repository Layout
 
 - `instructions.md` - original project requirements
 - `scripts/bootstrap_pi.sh` - prepares a clean Raspberry Pi OS Lite system
 - `scripts/install_preppercache.sh` - top-level installer for PrepperCache
+- `scripts/upgrade.sh` and `scripts/upgrade.py` - stable release discovery, in-place upgrade, backup and rollback
 - `scripts/build_kiwix_zim_manifest.py` - generates the ZIM manifest from the PrepperCache curated catalog
 - `scripts/download_kiwix_zims.sh` - curated Kiwix ZIM downloader
 - `scripts/select_install_profile.sh` - records first-start install choices for optional education add-ons
@@ -55,6 +58,65 @@ PrepperCache integrates the local portal, library, and offline map viewer into a
 ## Printable quick-start card
 
 Use the [PrepperCache quick-start card](docs/PrepperCache-Quick-Start-US-Letter.pdf) with an already configured unit. Print it on US Letter paper at **Actual Size (100%)** and trim along the outline for a 4 × 6 inch card.
+
+## Update an existing installation
+
+These steps update the PrepperCache software on a Raspberry Pi installed from an official Git release. Your downloaded books, Wikipedia archives and maps stay on their drives. You can keep your existing microSD card. **Update Existing Content** in Settings is for newer editions of books.
+
+### Update in your browser (v1.0.2 and later)
+
+1. Give the Pi internet access. If it normally runs an offline hotspot, connect it to your router with Ethernet. Keep your content drives attached.
+2. Open **Settings → System → Software Updates**. On a phone, tap **Menu** to find **System**. Sign in if Settings is protected.
+3. Choose **Check for Updates**. Compare the installed version with the latest stable release, then select **View Release Notes**. If GitHub is unreachable, the last successful check and its notes stay visible. Reconnect and check again before installing.
+4. Finish any downloads, uploads, file transfers or drive operations. Choose **Install Update**, review the version and notes, then select **Install** followed by the version number. **Cancel** leaves the Pi unchanged.
+5. Keep the Pi powered on. It backs up the software and settings, installs the release and checks the portal. The page reconnects after a brief interruption. Sign in again if prompted and check **Settings → About**. If verification fails, the updater attempts to restore the previous installation. Check the status in **Software Updates** before retrying.
+
+**Check for software updates daily** is off by default. Enabling it allows the Pi to contact GitHub about once a day even when no browser is open. Each installation still needs your confirmation. The Pi checks that the version you approved is still the latest stable release before downloading it.
+
+### 1. Get ready for the SSH upgrade
+
+Use SSH once to upgrade from v1.0.0 or v1.0.1. SSH also remains available as an alternative on newer versions.
+
+1. Check **Settings → About** for the installed version. The upgrade command requires the public v1.0.2 release or later.
+2. Give the Pi internet access, using Ethernet if it normally provides an offline hotspot. Keep any external drives connected. Wait for downloads, uploads, file transfers, library rebuilds and drive operations to finish. Close your PrepperCache browser tabs.
+3. On a Mac open Terminal. On Windows open PowerShell. Replace `your-username` with the Pi username used for the original installation and run the following command.
+
+```bash
+ssh your-username@preppercache.local
+```
+
+If you changed the hostname, use that name or the Pi’s numeric address. Enter your Pi password when asked. Password characters do not appear as you type.
+
+### 2. Run one command on the Pi over SSH
+
+**From v1.0.0 or v1.0.1**, paste this entire line. It gets the updater without changing the running checkout, then checks GitHub for the latest stable release.
+
+```bash
+cd ~/preppercache && git fetch --no-tags https://github.com/A2ThreeD/PrepperCache.git refs/tags/v1.0.2 && updater=$(git show FETCH_HEAD:scripts/upgrade.sh) && bash -c "$updater"
+```
+
+**From v1.0.2 onward**, you can also use this shorter SSH command.
+
+```bash
+cd ~/preppercache && bash scripts/upgrade.sh
+```
+
+If your installation is elsewhere, replace `~/preppercache` with the original folder. Run as the same user who cloned the repository. Enter your Pi password if sudo asks. If Settings is protected, the updater also asks for your PrepperCache admin password to check for active jobs.
+
+The portal will be unavailable briefly. Keep power connected and leave the terminal open. The updater saves your configuration, Wi-Fi credentials, GPIO settings, admin password record, storage selections, library index and previous software in a private folder under `/var/backups/preppercache/`. It leaves ZIMs, partial downloads, PMTiles and offline map assets in place. These large files are excluded from the backup. Keep separate backups of important content.
+
+### 3. Confirm the upgrade
+
+Wait for the terminal to report the running version. Refresh [PrepperCache](http://preppercache.local/), sign back in if needed, and check **Settings → About** against the [latest stable release](https://github.com/A2ThreeD/PrepperCache/releases/latest). Open a book and a map you previously downloaded. Check **Settings → WiFi** if you use the hotspot.
+
+### If an update stops
+
+- **Busy** — Let the current job finish, close browser tabs and run the same command again.
+- **Cannot check releases** — Check the Pi’s internet connection. If GitHub reports a rate limit, try again later.
+- **Local changes** — The updater stops to protect edits. Save the message and ask for help before replacing any files. Avoid forcing a checkout.
+- **Restored** — A deployment or health check failed and the previous version was restored. Check that the old dashboard opens. Keep the error and backup folder path for troubleshooting.
+- **The browser stopped reconnecting** — Open the dashboard again, sign in and check **Settings → System → Software Updates**. For the update service log, run `sudo journalctl -u preppercache-software-update.service -n 60 --no-pager` over SSH. Review the output before sharing it.
+- **No restoration confirmation** — If the Pi lost power, the card filled up or rollback failed, keep the backup folder and [request help](https://github.com/A2ThreeD/PrepperCache/issues). Share the error and version only. Backups and environment files can contain passwords.
 
 ## Prepare a Raspberry Pi 4
 
@@ -104,7 +166,7 @@ ssh <your-username>@preppercache.local
 ### 4. Clone and install PrepperCache
 
 ```bash
-git clone --branch v1.0.1 https://github.com/A2ThreeD/PrepperCache.git preppercache
+git clone --branch v1.0.2 https://github.com/A2ThreeD/PrepperCache.git preppercache
 sudo ./preppercache/scripts/install_preppercache.sh
 ```
 
@@ -112,9 +174,21 @@ sudo ./preppercache/scripts/install_preppercache.sh
 
 Open [PrepperCache](http://preppercache.local/) or use the Raspberry Pi's IP address. Select **Complete Setup** to download the offline library. After setup, open **Settings → Maps** to select and download maps.
 
+### Connect a phone or tablet
+
+Open **Settings → Dashboard** on a computer. Join the same local network on your phone, select **Local network** on the computer and scan the QR code. For the Pi’s own Wi-Fi, join the active hotspot first and select **Hotspot**. Scanning opens the selected portal URL. It does not join Wi-Fi or include a password.
+
+The panel lists active LAN addresses, the Pi’s local hostname and the hotspot address. An inactive hotspot shows only its configured address. Sign in to Settings for the full list. The **[mobile troubleshooting guide](web/mobile.html)** is also installed at `/mobile.html` for offline use. If your phone cannot reach the Pi, open the guide on the computer.
+
+### Downloading content
+
 The ZIM library is stored at `/library/zims/content`. Large libraries can take considerable time and storage; keep the Pi powered and connected to the network until the download finishes. If a download fails, PrepperCache reports the failed file, continues with the remaining content, and continues the installation. Run the download again to retry; incomplete downloads are kept in `.preppercache-download-tmp` in the destination directory. PrepperCache downloads up to three ZIM files at a time by default. Set `PREPPERCACHE_ZIM_DOWNLOAD_JOBS` to `1`, `2`, or `3` in `config/preppercache.env`. Existing ZIM files remain available during a refresh, which downloads a fresh copy before replacing them and therefore requires additional time and free space.
 
-While setup runs, **Settings → Content** shows the current step and download progress. The installed library and disk usage appear automatically when setup finishes. A status panel at the bottom of PrepperCache pages follows active setup, content, and map jobs as you navigate. It links to job details and hides when there is nothing to show.
+While setup runs, **Settings → Content** and the floating status panel show bytes received, transfer speed and estimated time remaining for each active file. The installation percentage includes partial downloads and weights each file equally within the download step. A large Wikipedia archive can take hours even when the overall percentage changes very little.
+
+Starting with v1.0.2, use **Skip file** during setup or in **Settings → Content** to continue without waiting for a particular archive. Partial files stay on disk. After the job finishes, **Resume Content Download** retries skipped and failed files. If a transfer makes no progress for five minutes, PrepperCache stops that attempt and retries. Network timeouts may trigger a retry sooner. For catalog downloads, PrepperCache can try the other listed mirrors. It checks the ZIM header, size, byte range and overlapping data before resuming. A mismatched mirror cannot overwrite a partial download.
+
+The installed library and disk usage appear automatically when setup finishes. A status panel at the bottom of PrepperCache pages follows active setup, content, and map jobs as you navigate. It links to job details and hides when there is nothing to show.
 
 PrepperCache checks for interrupted content jobs at startup and once a minute. It resumes from the interrupted step and reuses partial downloads. Temporary network failures get up to three automatic retries. If a download still needs attention, use **Settings → Content → Resume Content Download** to retry it manually.
 
@@ -141,6 +215,8 @@ The standard local installation uses HTTP. Set or enter the password on a truste
 Settings tabs have direct links such as `/admin/#content` and `/admin/#maps`. **Add Content** and **Add Maps** open their respective catalogs. Review the items, destination, and storage estimate before starting a selected download. Failed files from an extra content batch and failed country or regional maps can be retried from their job status.
 
 Under **Settings → WiFi**, edit the SSID and passphrase, then use **Save Config** to store the settings or **Apply Config** to apply them. Network and DHCP options are under **Advanced Settings**. The access point indicator appears in the header, and action results appear in the shared popup. The default network is `PrepperCache` with passphrase `prepperlocal`. Once connected, open `http://10.10.10.10`. The hotspot uses `10.10.10.0/24` and assigns addresses from `10.10.10.50` through `10.10.10.150`.
+
+Kiwix’s library, search page and reader interface follow the selected PrepperCache appearance. The pages inside ZIM books keep their original publisher styling. Kiwix PDF links open in the unsandboxed viewer window to work around browsers blocking PDF display from its sandboxed frame.
 
 Under **Settings → About**, you can find the installed version, web update date, license, and project credits.
 
@@ -183,6 +259,8 @@ For country maps, open **Settings → Maps → Available Countries**. Filter by 
 For U.S. state bundles, open **Settings → Maps → U.S. Regions**. PrepperCache downloads the states in the selected regions directly from the same Protomaps source. It uses `pmtiles extract --region` with bundled [2025 Census Bureau cartographic state boundaries](https://www.census.gov/geographies/mapping-files/2025/geo/carto-boundary-file.html) at 1:5,000,000 scale. The job creates one archive per state and skips archives already extracted. Selecting a region in the viewer fits the combined bounds and displays every installed state in that region as you zoom. The size figures are rough planning estimates. Existing PMTiles remain available in the viewer and can be removed from **Manage Installed Maps**.
 
 ## Third-party credits
+
+The offline QR codes use [uqr 0.1.2](https://github.com/antfu/uqr) by Anthony Fu and Project Nayuki. The [bundled script](web/uqr.js) includes its MIT license.
 
 The country bounds, bundles, and size estimates are based on the [PrepperPi catalog](https://github.com/jmarler/prepperpi/blob/998a8f1c0beed00975b539c16acfeddd90f61c3a/services/prepperpi-tiles/regions.json), published under [MIT-0](https://github.com/jmarler/prepperpi/blob/998a8f1c0beed00975b539c16acfeddd90f61c3a/LICENSE). PrepperCache bundles the catalog for offline access, clips Antarctica’s south bound to Web Mercator’s limit, and extends United States coverage beyond the continental archive.
 

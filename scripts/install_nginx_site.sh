@@ -24,6 +24,7 @@ load_preppercache_env "$ENV_FILE"
 
 install -d -m 0755 "$PREPPERCACHE_WEB_ROOT/kiwix-skin"
 install -m 0644 "$REPO_ROOT/web/kiwix-skin/viewer.js" "$PREPPERCACHE_WEB_ROOT/kiwix-skin/viewer.js"
+install -m 0644 "$REPO_ROOT/web/kiwix-skin/preppercache-kiwix.css" "$PREPPERCACHE_WEB_ROOT/kiwix-skin/preppercache-kiwix.css"
 
 cat > /etc/nginx/sites-available/preppercache.conf <<EOF
 server {
@@ -91,7 +92,17 @@ server {
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Accept-Encoding "";
+        sub_filter_types text/html;
+        sub_filter_once on;
+        sub_filter '</head>' '<link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/kiwix-skin/preppercache-kiwix.css"><script src="/theme.js"></script></head>';
         proxy_redirect ~^http://[^/]+:$KIWIX_PORT/(.*)$ /kiwix/\$1;
+    }
+
+    location = /kiwix-skin/preppercache-kiwix.css {
+        alias $PREPPERCACHE_WEB_ROOT/kiwix-skin/preppercache-kiwix.css;
+        default_type text/css;
+        expires 5m;
     }
 
     location ^~ /skin/ {
@@ -162,6 +173,10 @@ server {
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Accept-Encoding "";
+        sub_filter_types text/html;
+        sub_filter_once on;
+        sub_filter '</head>' '<link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/kiwix-skin/preppercache-kiwix.css"><script src="/theme.js"></script></head>';
     }
 
     location ^~ /content/ {

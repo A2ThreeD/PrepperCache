@@ -28,6 +28,7 @@ PACKAGES=(
   curl
   git
   hostapd
+  iproute2
   jq
   libjs-leaflet
   nginx

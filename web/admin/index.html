@@ -4,8 +4,11 @@
      Offline portal interface. -->
 <html lang="en">
 <head>
+  <script src="/job-status.js"></script>
   <link rel="stylesheet" href="/theme.css">
   <script src="/theme.js"></script>
+  <script defer src="/uqr.js"></script>
+  <script defer src="/connections.js"></script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PrepperCache Settings</title>
@@ -469,6 +472,15 @@
       line-height: 1.35;
     }
 
+    #software-updates { min-width: 0; overflow-wrap: anywhere; }
+    #software-updates [hidden] { display: none; }
+    #software-updates .about-build { margin-block: .85rem; }
+    #software-updates dd { margin: 0; font-weight: 600; }
+    #software-updates dt { color: var(--muted); }
+    #software-updates progress { width: 100%; }
+    #software-updates label { display: flex; gap: .55rem; align-items: baseline; margin-top: 1rem; }
+    #software-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 35vh; overflow: auto;
+      padding: .8rem; background: var(--panel-2); line-height: 1.5; font: inherit; }
     .system-grid {
       align-items: start;
     }
@@ -1772,6 +1784,10 @@
           <a href="#files"><span class="dashboard-icon-mark" aria-hidden="true">🗂</span><span>Browse Files</span></a>
         </div>
       </section>
+      <section class="dashboard-card mobile-connect">
+        <h2>Connect a phone or tablet</h2>
+        <div data-connections></div>
+      </section>
       <div class="dashboard-details">
         <section class="dashboard-card dashboard-recent">
           <header><h2>Recent Library Files</h2><a class="dashboard-card-link" href="#content">Manage library →</a></header>
@@ -1792,6 +1808,7 @@
 
     <section class="panel-group" data-panel-group="system">
       <div class="grid system-grid">
+        <div class="system-settings-stack">
         <section class="card">
           <h2>System</h2>
           <div class="power-controls-box">
@@ -1826,6 +1843,36 @@
             <a class="button" href="/api/diagnostics/logs" download>Export Troubleshooting Logs</a>
           </div>
         </section>
+        <section class="card" id="software-updates" aria-labelledby="software-heading">
+          <header class="card-status-header">
+            <h2 id="software-heading">Software Updates</h2>
+            <span class="service-indicator" id="software-status" role="status">Loading…</span>
+          </header>
+          <dl class="about-build">
+            <dt>Installed version</dt><dd id="software-installed">Checking…</dd>
+            <dt>Latest stable</dt><dd id="software-latest">Unknown</dd>
+            <dt>Last checked</dt><dd id="software-date">Never</dd>
+          </dl>
+          <progress hidden max="100" id="software-progress" aria-label="Software installation progress"></progress>
+          <p id="software-message" class="muted" aria-live="polite"></p>
+          <div class="actions">
+            <button type="button" class="button" id="software-check">Check for Updates</button>
+            <button type="button" class="button" id="software-view" disabled>View Release Notes</button>
+            <button type="button" class="button primary" id="software-install" disabled>Install Update</button>
+          </div>
+          <label><input type="checkbox" id="software-automatic" disabled> Check for software updates daily</label>
+          <p class="muted">Checks need internet access. Updates only install when you confirm.</p>
+          <dialog class="card download-review" id="software-review" aria-labelledby="software-review-title">
+            <h2 id="software-review-title">Release notes</h2>
+            <div id="software-notes" tabindex="0"></div>
+            <p id="software-warning">PrepperCache will back up settings and software, then briefly restart the portal. Your books and maps stay in place. Keep the Pi powered on. You may need to sign in again.</p>
+            <div class="actions">
+              <form method="dialog"><button class="button" id="software-cancel" autofocus>Cancel</button></form>
+              <button type="button" class="button primary" id="software-confirm">Confirm installation</button>
+            </div>
+          </dialog>
+        </section>
+        </div>
         <div class="system-settings-stack">
           <section class="card">
             <header class="card-status-header">
@@ -1992,7 +2039,8 @@
             <div class="progress-track">
               <div class="progress-fill" id="progress-fill"></div>
             </div>
-            <p class="status" id="current-file-status">Current file: none</p>
+            <div class="status" id="current-file-status" style="overflow-wrap:anywhere"></div>
+            <p class="substatus" id="skipped-files"></p>
             <p class="substatus" id="content-summary-status">No active operation.</p>
           </div>
           <div class="actions content-toolbar">
@@ -2494,7 +2542,10 @@
         if (active) button.setAttribute("aria-current", "page");
         else button.removeAttribute("aria-current");
       });
-      if (panelName === "system") loadGpioSettings();
+      if (panelName === "system") {
+        loadGpioSettings();
+        softwareUpdates.refresh();
+      }
 
       if (panelName === "dashboard") {
         loadSettingsDashboard();
@@ -2544,6 +2595,7 @@
         running ? (setupRunning ? "Installing PrepperCache" : "Working on your content")
           : apply.status === "running" ? "Content download interrupted. You can resume it below."
           : failed ? (apply.error || "The last operation failed.")
+          : apply.skipped_download_names?.length ? `Skipped: ${apply.skipped_download_names.join(", ")}. Resume Content Download to try again.`
           : failedDownloads.length || rejectedZims.length ? "Some content needs attention."
           : apply.status === "succeeded" ? (apply.result_message || (apply.action === "update-content" ? "Content update complete." : "")) : "",
         running || apply.can_retry_download || failed || failedDownloads.length > 0 || rejectedZims.length > 0
@@ -2569,13 +2621,15 @@
       const percent = Number(apply.progress_percent) || 0;
       document.getElementById("progress-value").textContent = `${percent}%`;
       document.getElementById("progress-fill").style.width = `${percent}%`;
-      const files = (apply.active_downloads || []).map(({ filename, downloaded_bytes, total_bytes }) => {
-        if (!total_bytes && !downloaded_bytes) return filename;
-        const downloaded = formatBytes(downloaded_bytes);
-        return total_bytes ? `${filename} (${downloaded} of ${formatBytes(total_bytes)})` : `${filename} (${downloaded} received)`;
+      const rows = (apply.active_downloads || []).map((file) => {
+        const row = document.createElement("div");
+        row.textContent = window.describeZimDownload(file);
+        if (file.token) row.append(" ", window.zimSkipButton(file));
+        return row;
       });
-      if (running && !files.length && apply.current_file && apply.downloads_active) files.push(apply.current_file);
-      document.getElementById("current-file-status").textContent = files.length ? `Downloading: ${files.join(" · ")}` : "";
+      document.getElementById("current-file-status").replaceChildren(...rows);
+      document.getElementById("skipped-files").textContent = apply.skipped_download_names?.length
+        ? `Skipped: ${apply.skipped_download_names.join(", ")}` : "";
       document.getElementById("content-summary-status").textContent = running && apply.downloads_active && apply.download_total
         ? `${apply.download_current || 0} of ${apply.download_total} files processed${failures ? ` · ${failures} failed` : ""}`
         : "";
@@ -3653,6 +3707,115 @@
         window.clearTimeout(timeoutHandle);
       }
     }
+
+    const softwareUpdates = (() => {
+      const field = name => document.getElementById("software-" + name);
+      const dialog = field("review");
+      let state = {}, pending = false, monitoring = false, timer, reviewed;
+
+      function render() {
+        const job = state.job || {};
+        const running = job.status === "running";
+        const checking = pending === "check" || state.checking;
+        const message = field("message");
+        const status = field("status");
+        field("installed").textContent = state.installed || "Unavailable";
+        field("latest").textContent = state.latest || "Unknown";
+        field("date").textContent = state.checked ? new Date(state.checked * 1000).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" }) : "Never";
+        if (pending !== "schedule") field("automatic").checked = Boolean(state.automatic);
+        field("automatic").disabled = Boolean(pending || running || !state.installed);
+        field("check").disabled = Boolean(pending || checking || running);
+        field("view").disabled = Boolean(!state.latest || pending || running);
+        field("install").disabled = Boolean(!state.available || pending || checking || running || state.error || state.busy);
+        field("progress").hidden = !running;
+        field("progress").value = job.percent || 0;
+        const recent = job.updated && job.updated >= (state.attempt || 0);
+        status.textContent = running ? "Installing " + job.target : checking ? "Checking…"
+          : state.error ? "Check failed" : state.available ? "Update available" : state.latest ? "Up to date" : "Not checked";
+        status.dataset.tone = state.error ? "error" : state.available ? "warning" : state.latest ? "good" : "neutral";
+        message.textContent = running ? job.message : checking ? "Checking GitHub for a stable release…"
+          : state.error || (state.busy ? "Wait for active jobs to finish before installing."
+          : recent ? job.message : state.available ? "Review the release notes before installing."
+          : state.latest ? "No newer stable release is available." : "Check GitHub for a newer version of PrepperCache.");
+      }
+
+      async function refresh(action = "", body = {}) {
+        if (pending || (!action && !monitoring && currentPanel !== "system")) return;
+        clearTimeout(timer);
+        pending = action || "load";
+        if (action) render();
+        const wasRunning = monitoring;
+        if (action === "install") monitoring = true;
+        try {
+          const options = action ? {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+          } : {};
+          const { response, payload } = await fetchJsonWithTimeout("/api/software-update" + (action ? "/" + action : ""), options, action ? 25000 : 6000);
+          pending = false;
+          if (response.status === 401) {
+            monitoring = false;
+            dialog.close();
+            return;
+          }
+          if (!response.ok) {
+            monitoring = false;
+            render();
+            field("message").textContent = payload.error || "Unable to update software settings.";
+            return;
+          }
+          state = payload;
+          monitoring = state.job?.status === "running";
+          render();
+          if ((wasRunning || action === "install") && ["succeeded", "rolled_back"].includes(state.job?.status)) {
+            window.location.reload();
+            return;
+          }
+        } catch {
+          pending = false;
+          render();
+          field("message").textContent = monitoring
+            ? "Reconnecting to PrepperCache… Keep the Pi powered on."
+            : "Could not reach the Pi. Check the local connection and try again.";
+          field("install").disabled = true;
+          if (monitoring && /^[a-f0-9]{32}$/.test(state.job?.id)) {
+            try {
+              const { response, payload } = await fetchJsonWithTimeout("/update-" + state.job.id + ".json", {}, 3000);
+              if (response.ok && Number.isFinite(payload.percent)) {
+                field("progress").value = payload.percent;
+                field("message").textContent = payload.message + " Reconnecting…";
+              }
+            } catch { /* The portal may have restarted before the next poll. */ }
+          }
+        } finally {
+          if (monitoring || currentPanel === "system") {
+            timer = setTimeout(() => refresh(), monitoring || state.checking ? 1500 : 15000);
+          }
+        }
+      }
+
+      function review(install) {
+        reviewed = state.latest;
+        field("review-title").textContent = (install ? "Install PrepperCache " : "Release notes for ") + reviewed + (install ? "?" : "");
+        field("notes").textContent = state.notes || "No release notes were supplied.";
+        field("warning").hidden = !install;
+        field("confirm").hidden = !install;
+        field("confirm").textContent = "Install " + reviewed;
+        field("cancel").textContent = install ? "Cancel" : "Close";
+        dialog.showModal();
+        field("notes").scrollTop = 0;
+      }
+
+      field("view").onclick = () => review(false);
+      field("check").onclick = () => refresh("check");
+      field("automatic").onchange = event => refresh("schedule", { automatic: event.target.checked });
+      field("install").onclick = () => review(true);
+      field("confirm").onclick = () => {
+        if (field("confirm").hidden || pending) return;
+        dialog.close();
+        refresh("install", { version: reviewed, confirmed: true });
+      };
+      return { refresh };
+    })();
 
     function renderSystemHealth(status) {
       if (status.temperature_c === null) {
@@ -6167,6 +6330,5 @@
     setContentActionStatus("Content actions: ready", false);
     setContentProgressVisibility(false);
   </script>
-  <script defer src="/job-status.js"></script>
 </body>
 </html>

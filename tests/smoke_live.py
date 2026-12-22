@@ -18,6 +18,9 @@ def main():
         "/admin/": 'data-panel-group="about"',
         "/maps/": 'id="map-select"',
         "/theme.css": "charcoal-blue",
+        "/mobile.html": "Connect a phone or tablet",
+        "/connections.js": "/api/connections",
+        "/uqr.js": "prepperCacheQR",
         "/job-status.js": "preppercache-job-status",
     }.items():
         with urlopen(base + path, timeout=10) as response:
@@ -40,10 +43,11 @@ def main():
                 raise SystemExit(f"{path} did not return the expected JSON field {key}.")
         print(f"OK {path}")
 
-    for path in ("/api/apply", "/api/maps/sync"):
+    for path in ("/api/apply", "/api/maps/sync", "/api/connections", "/api/software-update"):
         try:
             with urlopen(base + path, timeout=10) as response:
-                if locked or "status" not in json.load(response):
+                key = {"/api/connections": "lan", "/api/software-update": "installed"}.get(path, "status")
+                if locked or key not in json.load(response):
                     raise SystemExit(f"{path} returned unexpected guest access.")
         except HTTPError as error:
             if not locked or error.code != 401:

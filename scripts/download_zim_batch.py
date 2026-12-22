@@ -7,11 +7,14 @@ import argparse
 import fcntl
 import json
 import os
-import re
-import tempfile
+import secrets
 import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from http.client import HTTPException
 from pathlib import Path
+from urllib import error, parse, request
 
 
 MIRROR = "https://cdimage.debian.org/mirror/kiwix.org/zim/"
@@ -19,52 +22,154 @@ MIRROR_OPTIONS = Path(__file__).resolve().parents[1] / "catalog" / "zim-mirrors.
 MIRROR_ROOTS = ("https://download.kiwix.org/zim/", *(item["url"] for item in json.loads(MIRROR_OPTIONS.read_text())["mirrors"]))
 
 
-def response_details(log_path: Path) -> tuple[int, str]:
-    log = log_path.read_text(errors="replace")
-    responses = re.split(r"(?m)^ *HTTP/[^ ]+ ", log)
-    if len(responses) == 1:
-        return 0, ""
-    last = responses[-1]
-    status = last.partition("\n")[0].strip()
-    size = re.search(r"(?im)^ *Content-Range: bytes [^/]+/(\d+)", last)
-    if not size and status.startswith("200"):
-        size = re.search(r"(?im)^ *Content-Length: (\d+)", last)
-    return int(size[1]) if size else 0, status
+STALL_SECONDS = 300
 
 
-def download(url: str, target: Path, index: int, total: int) -> bool:
-    print(f"PROGRESS_DOWNLOAD_FILE|{index}|{total}|{target.name}", flush=True)
-    print(f"Downloading {target.name}", flush=True)
-    staging_dir = target.parent / ".preppercache-download-tmp"
-    staged_file = staging_dir / target.name
+def archive_size(path: Path) -> int:
+    with path.open("rb") as source:
+        header = source.read(80)
+    return int.from_bytes(header[72:80], "little") + 16 if len(header) == 80 else 0
+
+
+def open_archive(url, start=None):
+    headers = {"User-Agent": "PrepperCache/1.0.2", "Accept-Encoding": "identity"}
+    if start is not None:
+        headers["Range"] = f"bytes={start}-"
+    return request.urlopen(request.Request(url, headers=headers), timeout=45)
+
+
+def transfer(url: str, path: Path) -> None:
+    """Check edition, length and overlap before appending to a staged archive."""
+    offset = path.stat().st_size if path.exists() else 0
+    with open_archive(url) as response:
+        header = response.read(80)
+        if response.status != 200 or len(header) != 80 or header[:4] != b"ZIM\x04":
+            raise ValueError("Invalid ZIM response")
+        # ZIM checksum position followed by the 16-byte trailer.
+        total = int.from_bytes(header[72:80], "little") + 16
+        if total <= 96 or int(response.headers.get("Content-Length", total)) != total:
+            raise ValueError("Inconsistent archive length")
+        if offset >= 80:
+            with path.open("rb") as source:
+                if source.read(80) != header or offset > total:
+                    raise ValueError("Different ZIM edition or size, keeping partial file")
+                start = max(0, offset - 65536)
+                source.seek(start)
+                overlap = source.read(offset - start)
+        else:
+            with path.open("wb") as output:
+                output.write(header)
+                copy_body(response, output, total - 80)
+            return
+
+    with open_archive(url, start) as response:
+        expected = f"bytes {start}-{total - 1}/{total}"
+        if response.status != 206 or response.headers.get("Content-Range") != expected:
+            raise ValueError("Mirror did not honor the requested byte range")
+        if response.read(len(overlap)) != overlap:
+            raise ValueError("Partial file differs from mirror, keeping partial file")
+        with path.open("ab") as output:
+            copy_body(response, output, total - offset)
+
+
+def copy_body(response, output, remaining):
+    while remaining:
+        chunk = response.read1(min(256 * 1024, remaining))
+        if not chunk:
+            raise ConnectionError("Transfer ended early")
+        output.write(chunk)
+        remaining -= len(chunk)
+
+
+def transfer_main(url, path):
     try:
-        with tempfile.NamedTemporaryFile(dir=staging_dir) as response_log:
-            response_path = Path(response_log.name)
-            with subprocess.Popen(
-                ["wget", "--server-response", "--no-verbose", "--timeout=45", "--tries=3", "--waitretry=5", "-N", "-c", "--", url],
-                stdout=response_log, stderr=subprocess.STDOUT,
-                cwd=staging_dir,
-                env={**os.environ, "TMPDIR": str(staging_dir)},
-            ) as process:
-                while True:
-                    try:
-                        return_code = process.wait(timeout=5)
-                        break
-                    except subprocess.TimeoutExpired:
-                        try:
-                            downloaded_bytes = staged_file.stat().st_size
-                        except FileNotFoundError:
-                            downloaded_bytes = 0
-                        total_bytes, _ = response_details(response_path)
-                        print(f"PROGRESS_DOWNLOAD_BYTES|{downloaded_bytes}|{total_bytes}|{target.name}", flush=True)
-            _, status = response_details(response_path)
-        if return_code == 0 and staged_file.is_file():
-            staged_file.replace(target)
-            print(f"Ready: {target.name}", flush=True)
-            return True
-        reason = f"wget exited with code {return_code}"
-        if return_code != 4 and status and not status.startswith(("200", "206")):
-            reason = status
+        transfer(url, path)
+    except error.HTTPError as exc:
+        print(f"{exc.code} {exc.reason}", flush=True)
+        return 4 if exc.code in (408, 429) or exc.code >= 500 else 8
+    except ValueError as exc:
+        print(exc, flush=True)
+        return 8
+    except (OSError, HTTPException) as exc:
+        print(f"Transfer interrupted: {exc}", flush=True)
+        return 3 if getattr(exc, "errno", None) in (13, 28, 30, 122) else 4
+    return 0
+
+
+def attempt(url, path, skip):
+    # Isolate blocking DNS, TLS and reads so skip and the watchdog remain responsive.
+    size = path.stat().st_size if path.exists() else 0
+    last_growth = sample = time.monotonic()
+    previous = size
+    with subprocess.Popen([sys.executable, __file__, "--transfer", url, str(path)]) as process:
+        try:
+            while True:
+                try:
+                    return process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+                if skip and skip.exists():
+                    return 2
+                now = time.monotonic()
+                current = path.stat().st_size if path.exists() else 0
+                if current > previous:
+                    last_growth = now
+                previous = current
+                if now - last_growth >= STALL_SECONDS:
+                    print(f"Stalled for five minutes: {path.name}", flush=True)
+                    return 4
+                if now - sample >= 5:
+                    rate = max(0, round((current - size) / (now - sample)))
+                    total = archive_size(path) if current >= 80 else 0
+                    print(f"PROGRESS_DOWNLOAD_SAMPLE|{current}|{total}|{rate}|{path.name}", flush=True)
+                    sample, size = now, current
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def sources(url):
+    yield url
+    for root in MIRROR_ROOTS[1:]:
+        if url.startswith(root):
+            for alternate in MIRROR_ROOTS[1:]:
+                if alternate != root:
+                    yield alternate + url[len(root):]
+            break
+
+
+def download(url: str, target: Path, index: int, total: int) -> bool | None:
+    token = secrets.token_hex(16)
+    control = os.environ.get("PREPPERCACHE_SKIP_DIR")
+    skip = Path(control) / token if control else None
+    print(f"PROGRESS_DOWNLOAD_FILE|{index}|{total}|{target.name}", flush=True)
+    print(f"PROGRESS_DOWNLOAD_TOKEN|{token}|{target.name}", flush=True)
+    print(f"Downloading {target.name}", flush=True)
+    staged = target.parent / ".preppercache-download-tmp" / target.name
+    try:
+        if staged.is_symlink() or staged.parent.is_symlink():
+            raise OSError("Unsafe ZIM staging path")
+        for number, source in enumerate(sources(url)):
+            if number:
+                print(f"Trying alternate mirror {parse.urlparse(source).hostname} for {target.name}", flush=True)
+            for retry in range(2):
+                if retry:
+                    print(f"Retrying {target.name} from the last saved byte", flush=True)
+                result = attempt(source, staged, skip)
+                if result == 2 or (skip and skip.exists()):
+                    print(f"Skipped: {target.name} (partial download retained)", flush=True)
+                    return None
+                if result == 0:
+                    if staged.stat().st_size != archive_size(staged):
+                        raise OSError("Incomplete archive")
+                    staged.replace(target)
+                    print(f"Ready: {target.name}", flush=True)
+                    return True
+                if result != 4:
+                    break
+            if result == 3:
+                break
+        reason = "network error" if result == 4 else "storage error" if result == 3 else "no compatible source"
         print(f"Failed: {target.name} ({reason})", flush=True)
     except OSError as exc:
         print(f"{target.name}: {exc}", flush=True)
@@ -101,6 +206,8 @@ def main() -> None:
         mirror = MIRROR
 
     targets = manifest_targets(args.manifest, args.download_dir.resolve(), args.wikipedia_dir.resolve(), mirror)
+    deferred = set(json.loads(os.environ.get("PREPPERCACHE_DEFERRED_ZIMS", "[]")))
+    targets = {target: url for target, url in targets.items() if target.name not in deferred}
     retry_names = json.loads(os.environ.get("PREPPERCACHE_RETRY_ZIM_NAMES", "[]"))
     if retry_names:
         targets = {target: url for target, url in targets.items() if target.name in retry_names}
@@ -126,7 +233,9 @@ def main() -> None:
             for finished, task in enumerate(as_completed(pending), 1):
                 target, url = pending[task]
                 succeeded = task.result()
-                if not succeeded:
+                if succeeded is None:
+                    print(f"PROGRESS_DOWNLOAD_SKIPPED|{target.name}", flush=True)
+                elif not succeeded:
                     failures.append(target.name)
                     print(f"PROGRESS_DOWNLOAD_FAILED|{target.name}", flush=True)
                 print(f"PROGRESS_DOWNLOAD_FINISHED|{finished}|{total}|{target.name}", flush=True)
@@ -138,4 +247,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--transfer":
+        sys.exit(transfer_main(sys.argv[2], Path(sys.argv[3])))
     main()

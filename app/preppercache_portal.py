@@ -5,14 +5,17 @@
 
 import argparse
 import errno
+import fcntl
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -27,6 +30,11 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlparse
 from urllib import error, parse, request
+
+if __name__ == "__main__":
+    from software_updates import SoftwareUpdates
+else:
+    from app.software_updates import SoftwareUpdates
 
 KIWIX_MIRROR_ROOT = "https://cdimage.debian.org/mirror/kiwix.org/zim/"
 MAP_EXTRACTION_OPERATIONS = {"build", "countries", "regions"}
@@ -47,6 +55,18 @@ ZIM_DOWNLOAD_STEPS = {
     "Downloading selected extra Kiwix content",
     "Downloading available ZIM updates",
 }
+
+
+def upgrade_in_progress() -> bool:
+    # The upgrade process releases its lock on exit, even after a crash.
+    try:
+        with Path("/run/preppercache-upgrade.lock").open("r") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
 
 
 def parse_args() -> argparse.Namespace:
@@ -476,6 +496,8 @@ class PortalState:
         self.file_transfer_lock = threading.Lock()
         self.file_transfer: dict = {}
         self.apply_lock = threading.Lock()
+        self.download_samples = {}
+        self.skip_dir = None
         self.zim_upload_lock = threading.Lock()
         self.apply_thread: threading.Thread | None = None
         self.map_sync_lock = threading.Lock()
@@ -485,10 +507,13 @@ class PortalState:
         self.content_catalog_refresh_thread: threading.Thread | None = None
         self.content_catalog_refresh_error: str | None = None
         self.content_catalog_refresh_attempt = 0.0
+        self.software = SoftwareUpdates(self)
+        self.upgrading = upgrade_in_progress()
         self.write_maps_runtime_config()
         self.recover_interrupted_map_sync()
-        self.sync_external_content_links()
-        self.recover_interrupted_apply()
+        if not self.upgrading:
+            self.sync_external_content_links()
+            self.recover_interrupted_apply()
 
     def wikipedia_catalog(self) -> dict:
         catalog = read_json(
@@ -3440,18 +3465,26 @@ class PortalState:
             return settings
 
     def run_content_update_schedule(self) -> None:
+        if self.upgrading:
+            while upgrade_in_progress():
+                time.sleep(1)
+            self.upgrading = False
+            self.sync_external_content_links()
         while True:
             try:
-                self.recover_interrupted_apply()
-            except (OSError, RuntimeError, ValueError) as exc:
-                print(f"Content recovery deferred: {exc}", flush=True)
-            settings = self.content_update_settings()
-            if (settings.get("enabled") and (settings.get("next_at") or 0) <= time.time()
-                    and read_json(self.state_file, {}).get("setup_complete")):
-                try:
-                    self.start_apply("update-content", scheduled=True)
-                except (OSError, RuntimeError) as exc:
-                    print(f"Automatic content update deferred: {exc}", flush=True)
+                self.software.check(scheduled=True)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                print(f"Software check deferred: {exc}", flush=True)
+            try:
+                with self.software.lock:
+                    if not self.software.running():
+                        self.recover_interrupted_apply()
+                        settings = self.content_update_settings()
+                        if (settings.get("enabled") and (settings.get("next_at") or 0) <= time.time()
+                                and read_json(self.state_file, {}).get("setup_complete")):
+                            self.start_apply("update-content", scheduled=True)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                print(f"Automatic content operation deferred: {exc}", flush=True)
             time.sleep(60)
 
     def prepare_content_update_manifest(self) -> Path:
@@ -3545,7 +3578,7 @@ class PortalState:
                 state.get("status") == "running" and not (self.apply_thread and self.apply_thread.is_alive())
                 or state.get("status") in {"failed", "succeeded"}
                 and (
-                    bool(state["failed_download_names"])
+                    bool(state["failed_download_names"] or state["skipped_download_names"])
                     or step in ZIM_DOWNLOAD_STEPS
                     and "Kiwix could not index any ZIM files. Kept the existing library index." not in state["log_tail"]
                 )
@@ -3569,9 +3602,21 @@ class PortalState:
 
     def read_log_tail(self, lines: int = 30) -> list[str]:
         return [
-            line for line in read_last_lines(self.apply_log_file, lines * 6)
+            line for line in read_last_lines(self.apply_log_file, 10000, max_bytes=APPLY_PROGRESS_SCAN_BYTES)
             if line.strip() and not line.startswith("PROGRESS_DOWNLOAD_")
         ][-lines:]
+
+    def skip_download(self, token):
+        with self.apply_lock:
+            state = self.load_apply_state()
+            if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token):
+                raise ValueError("Invalid download identifier.")
+            if not self.skip_dir or not any(item.get("token") == token for item in state["active_downloads"]):
+                raise ValueError("That download is no longer active.")
+            try:
+                (self.skip_dir / token).touch()
+            except OSError as exc:
+                raise ValueError("Unable to request a skip. Refresh Content and try again.") from exc
 
     def launch_apply(
         self,
@@ -3583,7 +3628,9 @@ class PortalState:
         start_index: int = 1,
         retry_names: list[str] | None = None,
         automatic_retries: int = 0,
+        deferred_names: list[str] | None = None,
     ) -> dict:
+        self.download_samples = {}
         if clear_log:
             self.apply_log_file.write_text("")
         else:
@@ -3601,6 +3648,7 @@ class PortalState:
                 "current_step_index": start_index,
                 "retry_download_names": retry_names or [],
                 "automatic_retries": automatic_retries,
+                "deferred_names": deferred_names or [],
                 "started_at": started_at
                 or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "finished_at": None,
@@ -3615,7 +3663,7 @@ class PortalState:
         )
         self.apply_thread = threading.Thread(
             target=self.run_apply_workflow,
-            args=(action, start_index, retry_names, resumed),
+            args=(action, start_index, retry_names, resumed, deferred_names),
             daemon=True,
         )
         self.apply_thread.start()
@@ -3688,11 +3736,14 @@ class PortalState:
                 start_index = next(index for index, (step, _) in enumerate(self.commands_for_action(action), 1)
                                    if step in ZIM_DOWNLOAD_STEPS)
                 names = state["failed_download_names"]
+                if manual:
+                    names = names + state["skipped_download_names"]
 
             return self.launch_apply(
                 action, clear_log=not interrupted, started_at=state.get("started_at"),
                 resumed=True, start_index=start_index, retry_names=names,
                 automatic_retries=0 if manual else retries,
+                deferred_names=state["skipped_download_names"] if interrupted or not manual else [],
             )
 
     def commands_for_action(self, action: str) -> list[tuple[str, list[str]]]:
@@ -3784,6 +3835,7 @@ class PortalState:
 
     def run_apply_workflow(
         self, action: str, start_index: int = 1, retry_names: list[str] | None = None, resumed: bool = False,
+        deferred_names: list[str] | None = None,
     ) -> None:
         commands = self.commands_for_action(action)
 
@@ -3806,6 +3858,8 @@ class PortalState:
 
         if resumed and action != "refresh-content":
             env["PREPPERCACHE_SKIP_INSTALLED_ZIMS"] = "1"
+        if deferred_names:
+            env["PREPPERCACHE_DEFERRED_ZIMS"] = json.dumps(deferred_names)
         if retry_names:
             env["PREPPERCACHE_RETRY_ZIM_NAMES"] = json.dumps(retry_names)
         if action == "update-content" and start_index > 1:
@@ -3859,11 +3913,17 @@ class PortalState:
                     env["PREPPERCACHE_ZIM_MODE"] = "custom"
                     env["PREPPERCACHE_JOB_ZIM_MANIFEST"] = str(manifest)
                     continue
-                return_code = self.run_logged_command(
-                    command,
-                    env=env,
-                    log_handle=log_handle,
-                )
+                if step in ZIM_DOWNLOAD_STEPS:
+                    with tempfile.TemporaryDirectory(dir=self.data_dir) as control:
+                        self.skip_dir = Path(control)
+                        try:
+                            return_code = self.run_logged_command(
+                                command, env={**env, "PREPPERCACHE_SKIP_DIR": control}, log_handle=log_handle,
+                            )
+                        finally:
+                            self.skip_dir = None
+                else:
+                    return_code = self.run_logged_command(command, env=env, log_handle=log_handle)
                 if return_code != 0:
                     exit_code = return_code
                     error_message = f"{step} failed with exit code {return_code}"
@@ -3901,9 +3961,20 @@ class PortalState:
             bufsize=1,
         )
         lines_since_compaction = 0
+        checkpoints = {}
         try:
             if process.stdout:
                 for line in process.stdout:
+                    # Keep frequent samples out of the rolling event log so a long
+                    # download cannot evict the batch counts, errors or earlier steps.
+                    sample = re.fullmatch(r"PROGRESS_DOWNLOAD_SAMPLE\|(\d+)\|(\d+)\|(\d+)\|(.+)", line.rstrip())
+                    if sample:
+                        self.download_samples[sample[4]] = tuple(map(int, sample.groups()[:3]))
+                        now = time.monotonic()
+                        if now < checkpoints.get(sample[4], 0):
+                            continue
+                        checkpoints[sample[4]] = now + 600
+                        line = f"PROGRESS_DOWNLOAD_BYTES|{sample[1]}|{sample[2]}|{sample[4]}\n"
                     log_handle.write(line)
                     log_handle.flush()
                     lines_since_compaction += 1
@@ -3924,6 +3995,7 @@ class PortalState:
             "download_current": None,
             "download_total": None,
             "active_downloads": [],
+            "skipped_download_names": list(state.get("deferred_names", [])),
             "download_failed": 0,
             "failed_download_names": [],
             "network_download_failures": [],
@@ -3962,12 +4034,15 @@ class PortalState:
         last_done_index = None
         parallel_finished = None
         active_downloads: dict[str, tuple[int, int]] = {}
+        tokens = {}
 
         for line in recent_log_text.splitlines():
             total_match = total_pattern.match(line)
             if total_match:
                 download_total = int(total_match.group(1))
                 active_downloads.clear()
+                tokens.clear()
+                progress["skipped_download_names"] = list(state.get("deferred_names", []))
                 progress["download_failed"] = 0
                 progress["failed_download_names"].clear()
                 progress["network_download_failures"].clear()
@@ -3981,12 +4056,22 @@ class PortalState:
                 active_downloads[current_file] = (0, 0)
                 continue
 
+            if line.startswith("PROGRESS_DOWNLOAD_SKIPPED|"):
+                name = line.split("|", 1)[1]
+                if name not in progress["skipped_download_names"]:
+                    progress["skipped_download_names"].append(name)
+                continue
+            token = re.fullmatch(r"PROGRESS_DOWNLOAD_TOKEN\|([0-9a-f]{32})\|(.+)", line)
+            if token:
+                tokens[token[2]] = token[1]
+                continue
+
             bytes_match = bytes_pattern.match(line)
             if bytes_match:
                 active_downloads[bytes_match.group(3)] = (int(bytes_match.group(1)), int(bytes_match.group(2) or 0))
                 continue
 
-            network_failure = re.fullmatch(r"Failed: (.+) \((?:wget exited with code 4|408 .*|429 .*|5\d\d .*)\)", line)
+            network_failure = re.fullmatch(r"Failed: (.+) \((?:network error|wget exited with code 4|408 .*|429 .*|5\d\d .*)\)", line)
             if network_failure:
                 progress["network_download_failures"].append(network_failure[1])
                 continue
@@ -4030,19 +4115,21 @@ class PortalState:
             and total_steps > 0
             and download_total
         ):
-            progress["active_downloads"] = [
-                {"filename": filename, "downloaded_bytes": downloaded_bytes, "total_bytes": total_bytes}
-                for filename, (downloaded_bytes, total_bytes) in active_downloads.items()
-            ]
-            completed_within_download = parallel_finished if parallel_finished is not None else last_done_index or 0
-            if parallel_finished is None and current_index and current_file and completed_within_download < current_index:
-                completed_within_download = max(current_index - 1, 0)
-            progress["progress_percent"] = int(
-                (
-                    ((current_step_index - 1) + (completed_within_download / download_total))
-                    / total_steps
-                )
-                * 100
+            fraction = 0
+            for filename, previous in active_downloads.items():
+                received, size, rate = getattr(self, "download_samples", {}).get(filename, (*previous, 0))
+                if size:
+                    fraction += min(1, received / size)
+                progress["active_downloads"].append({
+                    "filename": filename, "downloaded_bytes": received, "total_bytes": size,
+                    "bytes_per_second": rate, "token": tokens.get(filename),
+                })
+            completed = parallel_finished if parallel_finished is not None else last_done_index or 0
+            if parallel_finished is None and current_index and current_file:
+                completed = max(completed, current_index - 1)
+            progress["download_units"] = min(download_total, completed + fraction)
+            progress["progress_percent"] = round(
+                (current_step_index - 1 + progress["download_units"] / download_total) * 100 / total_steps, 2
             )
 
         return progress
@@ -4211,6 +4298,59 @@ class PortalState:
             self.inspect_system_service(service)
             for service in self.system_service_definitions()
         ]
+
+    def connection_info(self) -> dict:
+        """Return portal addresses only. Never expose Wi-Fi credentials here."""
+        ap = self.access_point_status()
+        # Save Config updates the environment before Apply Config restarts hostapd.
+        # Use the applied interface and SSID while the existing hotspot is active.
+        applied = {}
+        if ap["running"]:
+            try:
+                applied = read_env_file(Path("/etc/hostapd/hostapd.conf"))
+            except OSError:
+                pass
+        ap_interface = applied.get("interface", ap["interface"])
+        hostname = socket.gethostname().split(".")[0].lower()
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", hostname) or hostname == "localhost":
+            hostname = ""
+        try:
+            result = subprocess.run(
+                ["ip", "-j", "-4", "addr", "show", "up", "scope", "global"],
+                capture_output=True, text=True, check=True, timeout=3,
+            )
+            interfaces = json.loads(result.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            interfaces = []
+
+        lan = []
+        hotspot = None
+        for interface in interfaces:
+            name = interface.get("ifname", "")
+            if (interface.get("link_type") not in (None, "ether")
+                    or name.startswith(("lo", "docker", "veth", "br-", "tun", "tap", "tailscale", "wg"))):
+                continue
+            for info in interface.get("addr_info", []):
+                try:
+                    address = ipaddress.IPv4Address(info.get("local", ""))
+                except ValueError:
+                    continue
+                if (address.is_loopback or address.is_link_local or address.is_unspecified
+                        or address.is_multicast or info.get("scope") != "global"):
+                    continue
+                if name == ap_interface and ap["running"]:
+                    if not hotspot or str(address) == ap["address"]:
+                        hotspot = str(address)
+                    continue
+                if name == ap_interface and ap["enabled"] and str(address) == ap["address"]:
+                    continue
+                lan.append({"interface": name, "address": str(address)})
+        return {
+            "hostname": f"{hostname}.local" if hostname else None,
+            "lan": lan,
+            "hotspot": {"address": hotspot, "configured": ap["address"],
+                        "ssid": applied.get("ssid", ap["ssid"]), "enabled": ap["enabled"]},
+        }
 
     def detect_primary_host(self) -> str:
         try:
@@ -4683,6 +4823,15 @@ class PortalHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self.send_json(self.portal_state.load_state())
             return
+        if path == "/api/software-update":
+            try:
+                self.send_json(self.portal_state.software.status())
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.send_json({"error": "Unable to read software update status."}, status=503)
+            return
+        if path == "/api/connections":
+            self.send_json(self.portal_state.connection_info())
+            return
         if path == "/api/status":
             self.send_json(self.portal_state.status())
             return
@@ -4769,6 +4918,19 @@ class PortalHandler(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found"}, status=404)
 
     def do_POST(self) -> None:
+        software = self.portal_state.software
+        with software.lock:
+            if self.portal_state.upgrading or software.running():
+                self.send_json({"error": "A software update is in progress. Try again shortly."}, status=503)
+                return
+            software.writers += 1
+        try:
+            self.dispatch_post()
+        finally:
+            with software.lock:
+                software.writers -= 1
+
+    def dispatch_post(self) -> None:
         parsed = parse.urlparse(self.path)
         origin = self.headers.get("Origin")
         scheme = "https" if self.headers.get("X-Forwarded-Proto") == "https" else "http"
@@ -4795,6 +4957,27 @@ class PortalHandler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8") or "{}")
         except json.JSONDecodeError:
             self.send_json({"error": "Invalid JSON"}, status=400)
+            return
+
+        if self.path in {"/api/software-update/check", "/api/software-update/schedule", "/api/software-update/install"}:
+            if not isinstance(payload, dict) or self.headers.get_content_type() != "application/json":
+                self.send_json({"error": "Send a JSON object."}, status=400)
+                return
+            updates = self.portal_state.software
+            try:
+                if self.path.endswith("/check"):
+                    updates.check()
+                elif self.path.endswith("/schedule"):
+                    updates.configure(payload.get("automatic"))
+                else:
+                    updates.install(payload)
+                self.send_json(updates.status(), status=202 if self.path.endswith("/install") else 200)
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, status=400)
+            except RuntimeError as exc:
+                self.send_json({"error": str(exc)}, status=409)
+            except (OSError, subprocess.SubprocessError):
+                self.send_json({"error": "Unable to save update status. Check the Pi’s storage."}, status=503)
             return
 
         if self.path == "/api/setup":
@@ -4852,6 +5035,15 @@ class PortalHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": str(exc)}, status=502)
                 return
             self.send_json(state)
+            return
+
+        if self.path == "/api/content/skip-download":
+            try:
+                self.portal_state.skip_download(payload.get("token") if isinstance(payload, dict) else None)
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, status=409)
+                return
+            self.send_json({"requested": True}, status=202)
             return
 
         if self.path == "/api/content/resume-download":

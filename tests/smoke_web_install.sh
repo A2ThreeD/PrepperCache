@@ -13,7 +13,7 @@ PREPPERCACHE_MAPS_ROOT="$stage/www/maps"
 EOF
 PREPPERCACHE_ENV_FILE="$stage/config.env" bash scripts/install_web_pages.sh
 
-for file in index.html admin/index.html maps/index.html theme.css theme.js job-status.js; do
+for file in index.html admin/index.html maps/index.html theme.css theme.js job-status.js uqr.js connections.js mobile.html; do
   cmp "web/$file" "$stage/www/$file"
 done
 cmp images/preppercache-blue.png "$stage/www/images/preppercache-blue.png"

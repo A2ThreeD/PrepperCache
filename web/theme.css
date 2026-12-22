@@ -149,3 +149,38 @@ html[data-theme="charcoal-blue"] .button.button:is(:disabled, [aria-disabled="tr
   background: var(--accent-primary, #24558e);
   clip-path: polygon(50% 4%, 97% 45%, 86% 56%, 80% 51%, 80% 94%, 59% 94%, 59% 68%, 41% 68%, 41% 94%, 20% 94%, 20% 51%, 14% 56%, 3% 45%);
 }
+
+/* Mobile access on the Home and Settings dashboards. */
+.mobile-connect { min-width: 0; overflow-wrap: anywhere; }
+details.mobile-connect {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: var(--radius-card, 8px);
+  padding: .9rem 1rem;
+}
+.mobile-connect summary { font-weight: 650; cursor: pointer; color: var(--accent); }
+section.mobile-connect { margin-bottom: .85rem; }
+.mobile-connect [data-connections] {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 13rem);
+  gap: 1rem; align-items: center; margin-top: .8rem;
+}
+.mobile-connect fieldset { min-width: 0; padding: 0; border: 0; margin: 0; }
+.mobile-connect legend { padding: 0; font-weight: 650; }
+.mobile-connect label {
+  display: flex; gap: .65rem; align-items: center; margin-top: .45rem;
+  background: var(--panel-2, var(--panel)); border: 1px solid var(--border);
+  border-radius: 6px; padding: .55rem .7rem; cursor: pointer;
+}
+.mobile-connect label:has(:checked) { background: var(--accent-subtle, #dcefeb); border-color: var(--accent); }
+.mobile-connect input[type=radio] { margin: 0; width: 1rem; height: 1rem; flex: none; accent-color: var(--accent); }
+.mobile-connect a { color: var(--accent); text-decoration: underline; }
+.mobile-connect strong { display: block; font-size: 1rem; color: var(--text); }
+.mobile-connect figure { margin: 0; text-align: center; }
+.mobile-connect figure img { width: min(100%, 180px); height: auto; display: block; margin: auto; }
+.mobile-connect figcaption { margin-top: .45rem; font-size: .88rem; font-weight: 600; }
+.mobile-connect .connect-help { margin: 0 0 .65rem; line-height: 1.45; }
+.mobile-connect .connect-note, .mobile-connect label span { color: var(--muted); font-size: .88rem; }
+.mobile-connect .connect-note { margin: .6rem 0; }
+@media (max-width: 720px) {
+  .mobile-connect [data-connections] { grid-template-columns: minmax(0, 1fr); }
+}
