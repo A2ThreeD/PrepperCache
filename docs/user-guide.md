@@ -45,7 +45,7 @@ During a download, transfer or other reported operation, the floating status pan
 
 ## Understanding installation and download logs
 
-Open **Installation log** during setup or **View Logs** under Advanced & Maintenance in Content or Maps. **Activity** is the default view: it groups recent installation stages and file events, and marks them completed (✓), in progress (↻), needing attention (⚠), failed (×), or waiting (○). Status and progress come from the running job; the recent log is not a complete history.
+Open **Installation log** during setup or **View Logs** under Advanced & Maintenance in Content or Maps. **Activity** is the default view: it groups recent installation stages and file events, and marks them completed (✓), downloading (↓), other work in progress (↻), needing attention (⚠), failed (×), or waiting (○). Status and progress come from the running job; the recent log is not a complete history.
 
 Use **Technical Log** to see the original recent output, including lines not recognized by Activity. **Copy Log** copies that technical excerpt for troubleshooting; review it before sharing. For a larger troubleshooting report, use **Settings → System → Export Troubleshooting Logs**.
 

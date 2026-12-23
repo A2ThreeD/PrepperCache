@@ -79,7 +79,7 @@
     function current() { return group || addGroup("Recent activity"); }
     function fileEvent(name, tone, detail) {
       if (!name) return;
-      current().files.set(name, event(tone, name, detail));
+      current().files.set(name, { ...event(tone, name, detail), downloading: tone === "running" });
     }
     function addEvent(tone, title, detail = "") {
       const value = event(tone, title, detail);
@@ -150,6 +150,7 @@
     if (running && group) group.tone = "running";
     if (running && state.downloads_active) {
       const downloadGroup = current();
+      downloadGroup.downloading = true;
       if (state.download_total) downloadGroup.detail = `${state.download_current || 0} of ${state.download_total} files processed`;
       for (const file of activeFiles) {
         fileEvent(file.filename, "running", zimDownloadMetrics(file).join(" · "));
@@ -226,13 +227,14 @@
       state.skipped_download_names?.length || state.rejected_zim_names?.length || state.failed_files?.length);
     const tone = state.status === "running" ? "running" : state.status === "failed" ? "failed"
       : state.status === "succeeded" ? (attention ? "warning" : "complete") : state.status === "cancelled" ? "warning" : "waiting";
-    const label = state.status === "cancelled" ? "Cancelled" : activityIndicators[tone][1];
+    const downloading = tone === "running" && kind !== "maps" && Boolean(state.downloads_active);
+    const label = state.status === "cancelled" ? "Cancelled" : downloading ? "Downloading" : activityIndicators[tone][1];
     if (!data.groups.length) data.groups.push({ title: state.status === "running" ? "Preparing…" : state.status === "idle" || !state.status
       ? "Waiting to start" : "No recent activity details", tone, events: [] });
     const reported = kind === "maps" && state.current_index && state.total_files && Number.isFinite(state.current_percent)
       ? ((state.current_index - 1) * 100 + state.current_percent) / state.total_files : state.progress_percent;
     const progress = tone === "running" && Number.isFinite(reported) ? Math.round(Math.max(0, Math.min(100, reported))) : null;
-    return { ...data, tone, label, progress };
+    return { ...data, tone, label, progress, downloading };
   };
 
   const logViews = new WeakMap();
@@ -242,8 +244,9 @@
     node.textContent = text;
     return node;
   }
-  function activityIcon(tone) {
-    const [symbol, label] = activityIndicators[tone] || activityIndicators.info;
+  function activityIcon(tone, downloading = false) {
+    const [symbol, label] = tone === "running" && downloading
+      ? ["↓", "Downloading"] : activityIndicators[tone] || activityIndicators.info;
     const icon = logElement("span", "pc-log-indicator", symbol);
     icon.dataset.tone = tone;
     icon.title = label;
@@ -333,7 +336,7 @@
     if (signature === view.signature) return;
     view.signature = signature;
     const statusLabel = logElement("div", "pc-log-status-label");
-    statusLabel.append(activityIcon(activity.tone), logElement("strong", "", activity.label));
+    statusLabel.append(activityIcon(activity.tone, activity.downloading), logElement("strong", "", activity.label));
     view.status.replaceChildren(statusLabel);
     if (activity.progress !== null) {
       statusLabel.append(logElement("span", "pc-log-percent", `${activity.progress}%`));
@@ -346,7 +349,7 @@
     const groups = activity.groups.map(group => {
       const section = logElement("section", "pc-log-group");
       const title = logElement("div", "pc-log-group-title");
-      title.append(activityIcon(group.tone), logElement("strong", "", group.title));
+      title.append(activityIcon(group.tone, group.downloading), logElement("strong", "", group.title));
       section.append(title);
       if (group.detail) section.append(logElement("p", "pc-log-group-detail", group.detail));
       if (group.events.length) {
@@ -356,7 +359,7 @@
           const content = logElement("div", "pc-log-event-content");
           content.append(logElement("div", "pc-log-event-title", item.title));
           if (item.detail) content.append(logElement("p", "pc-log-event-detail", item.detail));
-          row.append(activityIcon(item.tone), content);
+          row.append(activityIcon(item.tone, item.downloading), content);
           items.append(row);
         }
         section.append(items);

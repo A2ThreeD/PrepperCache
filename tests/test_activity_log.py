@@ -18,11 +18,15 @@ const result = format({
     "Failed: fail.zim (network error)", "Downloading live.zim"]
 });
 assert.equal(result.tone, "running");
+assert.equal(result.label, "Downloading");
+assert.equal(result.downloading, true);
 assert.equal(result.progress, 45);
 assert.equal(result.technical, 1);
 assert.equal(result.groups[0].tone, "complete");
 const current = result.groups[1];
 assert.equal(current.title, "Downloading selected content");
+assert.equal(current.downloading, true);
+assert.equal(current.events[2].downloading, true);
 assert.equal(current.detail, "2 of 5 files processed");
 assert.deepEqual(current.events.map(x => [x.title, x.tone]),
   [["ready.zim", "complete"], ["fail.zim", "failed"], ["live.zim", "running"]]);
@@ -58,6 +62,7 @@ const result = format({status:"running", current_index:3,total_files:4,current_p
   log_tail:["Extracting done.pmtiles at zoom 0–12 within the state boundary",
     "Extracting bad.pmtiles at zoom 0–12 within the state boundary","unrecognized raw line"]},"maps");
 assert.equal(result.progress, 63);
+assert.equal(result.downloading, false);
 assert.equal(result.groups[0].detail,"2 of 4 maps processed");
 assert.deepEqual(result.groups[0].events.map(x=>[x.title,x.tone]),
   [["done.pmtiles","complete"],["Bad map","failed"],["Oregon","running"]]);
