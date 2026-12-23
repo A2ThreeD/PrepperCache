@@ -196,6 +196,29 @@ The following items are no longer “future plan” items:
 - installed-content management in settings
 - Kiwix proxy routing through Nginx
 
+## Settings redesign sequence
+
+Keep the existing left navigation and settings routes.
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| 1 | Foundation and navigation | Verified |
+| 2 | Maps redesign | Verified |
+| 3 | Files and Storage | Deployed and accepted |
+| 4 | System and Wi-Fi | Deployed and accepted |
+| 5 | Dashboard readiness and actionable alerts | Deployed and accepted |
+| 6 | Mobile, accessibility and final polish | Deployed; mobile layout accepted (automated browser checks pending) |
+
+Phase 4 separates system health, application service status, software updates, admin access, GPIO, and maintenance/power controls. Wi-Fi has independent hotspot operation, saved configuration, and connected-client cards. Starting or stopping the hotspot uses the saved configuration; unsaved edits are not silently applied. Keep the confirmation for actions that can disconnect users.
+
+System Date & Time adds device and browser clock comparison, detected RTC status, a persistent OS-level NTP toggle (enabled by default for new installations), and confirmed manual/browser synchronization that retains the user's NTP preference. Settings uses a critical storage threshold at 5% free or below and warns above 5% through 15%.
+
+Phase 6 stabilizes narrow-screen layouts, increases touch target sizes, adds a keyboard skip link and route heading focus, supports Escape to close the mobile menu, reduces motion when requested, and makes floating job status collapsible without stopping active work.
+
+## Next release preparation
+
+Proposed version: **v1.1.0**, reflecting the six-phase Settings redesign and new offline controls. The published version and `VERSION` remain v1.0.3 until the candidate passes the [release checklist](release-checklist.md) and is approved for publication. See [draft release notes](release-next.md) for scope and outstanding validation.
+
 ## Near-Term Software Priorities
 
 These are the main areas still worth iterating on next:
@@ -212,11 +235,13 @@ These are the main areas still worth iterating on next:
 
 ### Features
 
+- [ ] **Implement Terrain Maps using data from Mapterhorn.** Add optional offline terrain/elevation map downloads and terrain visualization to the existing maps viewer. Evaluate regional coverage, storage requirements, and Raspberry Pi performance.
 - [ ] **USB drive sharing:** Let users browse and download shared files from an attached USB drive through PrepperCache on the local network. Decide how users select what to share and how PrepperCache handles drive removal.
 - [ ] **USB drive mounting and ZIM import.** Automatically mount attached USB drives read-only and copy any ZIM files found on them into the local library.
 - [ ] **Network storage in File Manager.** Let users connect to a NAS or other network storage, browse its files, and copy additional content into PrepperCache.
 - [ ] **View files in File Manager.** Add a View button that opens the selected file from File Manager.
 - [ ] **USB backups.** Evaluate options for backing up the entire unit or selected content to a USB drive. Define how users designate a writable backup destination and restore from it.
+- [x] **Cache-first Kiwix Download Catalog (deployed; online refresh and offline browsing accepted):** When opening Content → Add Content → Browse Catalog, immediately display the most recently saved catalog entries and category filters, including offline and after a restart. Reuse the existing persistent, mirror-specific catalog cache; show its last successful refresh time and preserve saved results if a refresh fails. Make **Check Online Catalog** an optional manual refresh rather than a prerequisite for browsing. When there is no cache, explain that the first online check is required. Refresh installed/available markers against the current local library.
 - [ ] **Content tagging:** Let users assign one or more predefined PrepperCache tags to installed content. Show each item under the matching dashboard category buttons and preserve user choices when the library is rebuilt.
 - [ ] **Main page category selector.** Let users choose in Settings which category buttons appear on the main page and save their choices.
 - [ ] **Ham and GMRS repeater directory:** Define a CSV import format for amateur radio (ham) and GMRS repeater records, store the imported records in SQLite, and provide a searchable page that works offline. Consider filters for service, location, call sign, and frequency.

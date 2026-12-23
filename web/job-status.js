@@ -76,20 +76,50 @@
           transition: transform .2s, opacity .2s, visibility .2s;
         }
         aside.open { visibility: visible; opacity: 1; transform: translateY(0); pointer-events: auto; }
+        .status-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+        #status-summary { font-weight: 600; }
+        #status-toggle {
+          font: inherit; color: inherit; background: transparent; border: 1px solid currentColor;
+          border-radius: .35rem; padding: .35rem .65rem; cursor: pointer; flex-shrink: 0;
+        }
+        #status-toggle:focus-visible, a:focus-visible, .dismiss:focus-visible { outline: 2px solid var(--accent-primary, #006e68); outline-offset: 3px; }
+        #status-items:not([hidden]) { margin-top: .65rem; }
+        @media (max-width: 48rem), (pointer: coarse) {
+          aside { max-height: 37dvh; padding: .55rem .75rem; }
+          #status-toggle, .dismiss, .notice-actions a, header a { min-height: 44px; display: inline-flex; align-items: center; }
+        }
         section + section { margin-top: .65rem; padding-top: .65rem; border-top: 1px solid var(--border-subtle, #a9bfbb); }
         header { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; }
         section[data-problem] strong { color: var(--status-error, #8a2828); }
         a { color: var(--accent-primary, #006e68); }
+        .settings-link-icon { display: inline-block; margin-inline-end: .35em; line-height: 1; }
         .notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .9rem; margin-top: .4rem; }
         .dismiss { border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; padding: .15rem 0; }
         p { margin: .2rem 0; overflow-wrap: anywhere; }
         progress { display: block; width: 100%; height: .55rem; accent-color: var(--accent-primary, #006e68); margin-top: .35rem; }
         @media (prefers-reduced-motion: reduce) { aside { transition: none; } }
       </style>
-      <aside aria-label="PrepperCache status"></aside>
+      <aside aria-label="PrepperCache status" inert>
+        <div class="status-toolbar">
+          <span id="status-summary" role="status"></span>
+          <button type="button" id="status-toggle" aria-expanded="true" aria-controls="status-items">Collapse status</button>
+        </div>
+        <div id="status-items"></div>
+      </aside>
     `;
     document.body.append(host);
     const panel = root.querySelector("aside");
+    const statusItems = root.getElementById("status-items");
+    const statusToggle = root.getElementById("status-toggle");
+    const statusSummary = root.getElementById("status-summary");
+    let collapsed = false;
+    function setCollapsed(value) {
+      collapsed = value;
+      statusItems.hidden = value;
+      statusToggle.textContent = value ? "Expand status" : "Collapse status";
+      statusToggle.setAttribute("aria-expanded", String(!value));
+    }
+    statusToggle.addEventListener("click", () => setCollapsed(!collapsed));
     const cacheKey = "preppercache-job-status-v1";
     const endpoints = ["/api/apply", "/api/maps/sync"];
     const jobs = [null, null];
@@ -200,6 +230,23 @@
       return { title, detail, percent };
     }
 
+    function labelSettingsLink(link, label) {
+      link.textContent = label;
+      const url = new URL(link.href, location.href);
+      if (url.origin !== location.origin || !["/admin", "/admin/"].includes(url.pathname)) return;
+      const route = url.hash.slice(1).split("?")[0];
+      const panel = route === "content-add" || route === "content-log" ? "content" : route === "maps-add" ? "maps" : route || "dashboard";
+      const sidebarIcon = Array.from(document.querySelectorAll("#settings-sections [data-panel]"))
+        .find(item => item.dataset.panel === panel)?.dataset.icon;
+      const icon = sidebarIcon || ({dashboard: "⌂", system: "⚙", wifi: "📶", content: "⌘", maps: "⌖", files: "🗂", storage: "🖴", about: "ⓘ"})[panel];
+      if (!icon) return;
+      const mark = document.createElement("span");
+      mark.className = "settings-link-icon";
+      mark.setAttribute("aria-hidden", "true");
+      mark.textContent = icon;
+      link.prepend(mark);
+    }
+
     const mapCanvas = document.getElementById("map");
     let lastView = "";
     function render() {
@@ -213,6 +260,7 @@
       const sections = views.map((view, index) => {
         if (!view) return null;
         const section = document.createElement("section");
+        section.dataset.statusKey = view.usbKey || String(index);
         if (view.problem) {
           section.dataset.problem = "";
           section.setAttribute("role", "alert");
@@ -225,7 +273,7 @@
         const link = document.createElement("a");
         const localHref = (href) => location.pathname === "/admin/" && href.startsWith("/admin/#") ? href.slice(7) : href;
         link.href = localHref(view.href || (view.mapSettings || index === 1 ? "/admin/#maps" : "/admin/#content"));
-        link.textContent = view.linkLabel || (view.mapSettings ? "Map Settings" : "Details");
+        labelSettingsLink(link, view.linkLabel || (view.mapSettings ? "Map Settings" : "Details"));
         const detail = document.createElement("p");
         detail.textContent = view.detail;
         header.append(title);
@@ -237,7 +285,7 @@
           for (const action of view.actions) {
             const anchor = document.createElement("a");
             anchor.href = localHref(action.href);
-            anchor.textContent = action.label;
+            labelSettingsLink(anchor, action.label);
             anchor.addEventListener("click", () => {
               usbNotices.delete(view.usbKey);
               render();
@@ -267,9 +315,26 @@
         }
         return section;
       }).filter(Boolean);
-      if (sections.length) panel.replaceChildren(...sections);
+      const focused = root.activeElement;
+      const focusedSection = focused?.closest("section");
+      const focusedKey = focusedSection?.dataset.statusKey;
+      const focusedHref = focused?.getAttribute("href");
+      const focusedDismiss = focused?.classList.contains("dismiss");
+      statusItems.replaceChildren(...sections);
+      const problems = views.filter(view => view?.problem).length;
+      const summary = sections.length ? `${sections.length} status item${sections.length === 1 ? "" : "s"}${problems ? ` · ${problems} need attention` : ""}` : "";
+      if (statusSummary.textContent !== summary) statusSummary.textContent = summary;
+      if (!sections.length) setCollapsed(false);
       panel.classList.toggle("open", Boolean(sections.length));
+      host.toggleAttribute("data-open", Boolean(sections.length));
       panel.inert = !sections.length;
+      if (sections.length && focusedKey !== undefined && !collapsed) {
+        const candidates = sections.find(section => section.dataset.statusKey === focusedKey)?.querySelectorAll("a,button") || [];
+        const replacement = Array.from(candidates).find(element => focusedHref
+          ? element.getAttribute("href") === focusedHref
+          : focusedDismiss && element.classList.contains("dismiss"));
+        (replacement || statusToggle).focus({ preventScroll: true });
+      }
     }
 
     async function refresh() {

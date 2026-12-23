@@ -558,7 +558,6 @@ class PortalState:
         self.content_catalog_lock = threading.Lock()
         self.content_catalog_refresh_thread: threading.Thread | None = None
         self.content_catalog_refresh_error: str | None = None
-        self.content_catalog_refresh_attempt = 0.0
         self.software = SoftwareUpdates(self)
         self.upgrading = upgrade_in_progress()
         self.write_maps_runtime_config()
@@ -1497,11 +1496,15 @@ class PortalState:
             return None
         try:
             cached = json.loads(self.content_catalog_cache_file.read_text())
-            source = (cached.get("payload") or {}).get("source") or {}
-            if source.get("root_url") == self.zim_catalog_root():
+            payload = cached.get("payload") or {}
+            source = payload.get("source") or {}
+            if (source.get("root_url") == self.zim_catalog_root()
+                    and isinstance(payload.get("items"), list) and payload["items"]
+                    and all(isinstance(item, dict) and isinstance(item.get("name"), str) for item in payload["items"])
+                    and float(cached.get("fetched_at", 0)) > 0):
                 return cached
             return None
-        except json.JSONDecodeError:
+        except (OSError, ValueError, TypeError, AttributeError):
             return None
 
     def build_kiwix_catalog_payload(self, *, cache: bool = True) -> dict:
@@ -1600,7 +1603,6 @@ class PortalState:
             if self.content_catalog_refresh_thread and self.content_catalog_refresh_thread.is_alive():
                 return False
             self.content_catalog_refresh_error = None
-            self.content_catalog_refresh_attempt = time.time()
             self.content_catalog_refresh_thread = threading.Thread(
                 target=self.refresh_kiwix_catalog_in_background,
                 daemon=True,
@@ -1609,39 +1611,50 @@ class PortalState:
             return True
 
     def fetch_kiwix_catalog_cached(self, force_refresh: bool = False) -> dict:
-        cached = self.load_content_catalog_cache() or {}
-        cached_payload = cached.get("payload") or {}
-        # Old versions could cache the redirected HTML page as an empty success.
-        if not cached_payload.get("items"):
-            cached_payload = {}
-        fresh = bool(cached_payload and time.time() - float(cached.get("fetched_at", 0)) < 3600)
-        with self.content_catalog_lock:
-            retry_allowed = time.time() - self.content_catalog_refresh_attempt >= 60
-        if force_refresh or (not fresh and retry_allowed):
+        # Browsing and polling are local-only, even with an expired or missing cache.
+        # Update checks and the explicit Check Online Catalog action opt in to network I/O.
+        if force_refresh:
             self.start_kiwix_catalog_refresh()
         with self.content_catalog_lock:
             refreshing = bool(self.content_catalog_refresh_thread and self.content_catalog_refresh_thread.is_alive())
             refresh_error = self.content_catalog_refresh_error
-        if not refreshing and not refresh_error:
-            # A worker may have finished between the initial cache read and
-            # the state check. Return its results before the UI stops polling.
-            latest = self.load_content_catalog_cache() or {}
-            if (latest.get("payload") or {}).get("items"):
-                cached_payload = latest["payload"]
-                fresh = time.time() - float(latest.get("fetched_at", 0)) < 3600
+            # Read after inspecting worker state so a completed refresh cannot be missed.
+            cached = self.load_content_catalog_cache() or {}
+        cached_payload = cached.get("payload") or {}
+        fetched_at = float(cached["fetched_at"]) if cached_payload else None
         payload = dict(cached_payload) if cached_payload else {
-            "source": {"root_url": self.zim_catalog_root().rstrip("/") + "/"},
+            "source": {"root_url": self.zim_catalog_root()},
             "items": [],
         }
-        payload["stale"] = bool(cached_payload and (not fresh or refresh_error))
+        if cached_payload:
+            # The remote index is saved, but installed and selected flags are live.
+            installed = {item["name"]: item for item in self.list_installed_zims()}
+            latest = {}
+            for name, item in installed.items():
+                edition = dated_zim(name)
+                if edition and (edition[0] not in latest or edition[1] > latest[edition[0]][0]):
+                    latest[edition[0]] = (edition[1], item)
+            selected = {item.get("path") for item in self.read_custom_zim_selection().get("selected_items", [])}
+            items = []
+            for saved in payload["items"]:
+                edition = dated_zim(saved["name"])
+                newer = latest.get(edition[0]) if edition else None
+                local = installed.get(saved["name"])
+                if not local and newer and newer[0] >= edition[1]:
+                    local = newer[1]
+                items.append({
+                    **saved,
+                    "installed": local is not None,
+                    "installed_size_bytes": int(local.get("size_bytes", 0)) if local else 0,
+                    "installed_size_label": local.get("size_label", "") if local else "",
+                    "selected": saved.get("path") in selected,
+                })
+            payload["items"] = items
+        payload["cache_available"] = bool(cached_payload)
+        payload["fetched_at"] = fetched_at
+        payload["stale"] = bool(fetched_at and (time.time() - fetched_at >= 3600 or refresh_error))
         payload["refreshing"] = refreshing
-        if refreshing:
-            payload["error"] = (
-                "Refreshing the Kiwix catalog in the background. Showing saved results for now."
-                if cached_payload else "Loading the Kiwix catalog. Results will appear automatically."
-            )
-        else:
-            payload["error"] = refresh_error
+        payload["error"] = refresh_error
         return payload
 
     def content_status(self) -> dict:
@@ -1866,7 +1879,6 @@ class PortalState:
             if mirror != self.zim_catalog_root():
                 update_env_file(self.preppercache_env, {"PREPPERCACHE_ZIM_CATALOG_URL": mirror})
                 with self.content_catalog_lock:
-                    self.content_catalog_refresh_attempt = 0
                     self.content_catalog_refresh_error = None
             return self.content_status()
         env = self.maps_env()
@@ -1961,7 +1973,7 @@ class PortalState:
         catalog = self.fetch_kiwix_catalog_cached()
         catalog_by_path = {item["path"]: item for item in catalog["items"]}
         skipped_paths = [path for path in cleaned_paths if path not in catalog_by_path]
-        if skipped_paths and (catalog["refreshing"] or catalog["stale"] or catalog["error"]):
+        if skipped_paths and (catalog.get("cache_available") is False or catalog["refreshing"] or catalog["stale"] or catalog["error"]):
             raise ValueError("Check Online Catalog and wait for a successful refresh before downloading.")
         selected_items = [catalog_by_path[path] for path in cleaned_paths if path in catalog_by_path]
         if not selected_items:
@@ -4621,6 +4633,104 @@ class PortalState:
         candidates = [value for value in result.stdout.split() if "." in value]
         return candidates[0] if candidates else "127.0.0.1"
 
+    @staticmethod
+    def run_timedatectl(*args: str) -> str:
+        """Use systemd's clock service without a shell or caller-supplied commands."""
+        try:
+            result = subprocess.run(
+                ["timedatectl", "--no-ask-password", *args],
+                capture_output=True, text=True, check=False, timeout=8,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError("Unable to contact the system clock service.") from exc
+        if result.returncode != 0:
+            raise RuntimeError((result.stderr or result.stdout or "Clock service command failed.").strip())
+        return result.stdout
+
+    def clock_status(self) -> dict:
+        now = datetime.now().astimezone()
+        status = {
+            "epoch_seconds": int(now.timestamp()),
+            "local_time": now.isoformat(timespec="seconds"),
+            "timezone": str(now.tzinfo),
+            "rtc_detected": bool(list(Path("/sys/class/rtc").glob("rtc[0-9]*"))),
+            "supported": False,
+            "ntp_available": False,
+            "ntp_enabled": None,
+            "ntp_synchronized": None,
+        }
+        try:
+            output = self.run_timedatectl(
+                "show", "--property=Timezone", "--property=CanNTP",
+                "--property=NTP", "--property=NTPSynchronized",
+            )
+            values = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+            def yes_no(key):
+                return {"yes": True, "no": False}.get(values.get(key))
+            status.update(
+                supported=yes_no("NTP") is not None,
+                timezone=values.get("Timezone") or status["timezone"],
+                ntp_available=yes_no("CanNTP") is True,
+                ntp_enabled=yes_no("NTP"),
+                ntp_synchronized=yes_no("NTPSynchronized"),
+            )
+        except RuntimeError as exc:
+            status["error"] = str(exc)
+        return status
+
+    def update_clock(self, payload: dict) -> dict:
+        if not isinstance(payload, dict) or payload.get("confirmed") is not True:
+            raise ValueError("Review and confirm the clock change first.")
+        action = payload.get("action")
+        if action == "set-ntp":
+            enabled = payload.get("enabled")
+            if type(enabled) is not bool:
+                raise ValueError("Choose whether to enable automatic time synchronization.")
+        elif action == "set-time":
+            epoch = payload.get("epoch_seconds")
+            # Only accept an integer timestamp in a practical, bounded date range.
+            if type(epoch) is not int or not 946684800 <= epoch < 4102444800:
+                raise ValueError("Choose a valid date from 2000 through 2099.")
+        else:
+            raise ValueError("Unknown clock action.")
+
+        # Like an upgrade, a clock change can disrupt other jobs and their timestamps.
+        # Serialize with other HTTP writers and the background update scheduler.
+        with self.software.lock:
+            if (self.upgrading or self.software.running() or self.software.writers > 1
+                    or self.software.check_lock.locked() or self.software.busy()):
+                raise RuntimeError("Wait for active downloads, transfers and software jobs to finish.")
+            before = self.clock_status()
+            if not before["supported"]:
+                raise RuntimeError("System clock controls are unavailable on this device.")
+            if action == "set-ntp":
+                if not before["ntp_available"]:
+                    raise RuntimeError("No network time synchronization service is installed.")
+                self.run_timedatectl("set-ntp", "true" if enabled else "false")
+                after = self.clock_status()
+                if after["ntp_enabled"] is not enabled:
+                    raise RuntimeError("Unable to verify the new network time setting. Refresh clock status.")
+                return {**after, "message": "Automatic time synchronization " + ("enabled." if enabled else "disabled.")}
+
+            was_enabled = before["ntp_enabled"] is True
+            # timedatectl does not permit setting the clock while NTP is enabled.
+            # Restore its original setting even if manual time setting fails.
+            try:
+                if was_enabled:
+                    self.run_timedatectl("set-ntp", "false")
+                utc = datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                self.run_timedatectl("set-time", utc)
+            finally:
+                if was_enabled:
+                    try:
+                        self.run_timedatectl("set-ntp", "true")
+                    except RuntimeError as exc:
+                        raise RuntimeError("The clock change was attempted, but automatic time synchronization could not be restored. Refresh status and enable NTP again.") from exc
+            after = self.clock_status()
+            if was_enabled and after["ntp_enabled"] is not True:
+                raise RuntimeError("The clock was set, but NTP restoration could not be verified. Refresh status.")
+            return {**after, "message": "Device clock updated."}
+
     def request_power_action(self, action: str) -> dict:
         if action not in {"restart", "shutdown"}:
             raise ValueError("Invalid power action")
@@ -5090,6 +5200,9 @@ class PortalHandler(BaseHTTPRequestHandler):
         if path == "/api/status":
             self.send_json(self.portal_state.status())
             return
+        if path == "/api/system/clock":
+            self.send_json(self.portal_state.clock_status())
+            return
         if path == "/api/system/gpio":
             self.send_json(self.portal_state.gpio_settings())
             return
@@ -5409,6 +5522,18 @@ class PortalHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": str(exc)}, status=409)
                 return
             self.send_json(state, status=202)
+            return
+
+        if self.path == "/api/system/clock":
+            if self.headers.get_content_type() != "application/json":
+                self.send_json({"error": "Send a JSON object."}, status=400)
+                return
+            try:
+                self.send_json(self.portal_state.update_clock(payload))
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, status=400)
+            except RuntimeError as exc:
+                self.send_json({"error": str(exc)}, status=409)
             return
 
         if self.path == "/api/system/gpio":

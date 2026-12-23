@@ -33,8 +33,19 @@ if [[ -f "$PROFILE_FILE" ]]; then
   source "$PROFILE_FILE"
 fi
 
+# Enable NTP on a fresh installation; retain intentional settings on reinstall/upgrade.
+fresh_install=false
+if [[ ! -e /etc/systemd/system/preppercache-portal.service ]]; then
+  fresh_install=true
+fi
 echo "Running base OS bootstrap..."
 "$REPO_ROOT/scripts/bootstrap_pi.sh"
+
+if [[ "$fresh_install" == true ]]; then
+  if ! timedatectl --no-ask-password set-ntp true; then
+    echo "Warning: automatic time synchronization is unavailable. Configure Date & Time in System settings."
+  fi
+fi
 
 echo "Installing PrepperCache web pages..."
 bash "$REPO_ROOT/scripts/install_web_pages.sh"

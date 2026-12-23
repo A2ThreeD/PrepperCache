@@ -84,11 +84,11 @@ class AdminAccessTests(unittest.TestCase):
 
     def test_http_gate_blocks_private_reads_and_mutations_before_dispatch(self):
         token = self.access.configure("", True, "", self.password)
-        for path in ("/api/software-update", "/api/files", "/api/connections", "/api/system/access-point", "/api/diagnostics/logs"):
+        for path in ("/api/software-update", "/api/files", "/api/connections", "/api/system/access-point", "/api/system/clock", "/api/diagnostics/logs"):
             handler = self.handler(path)
             handler.do_GET()
             self.assertEqual(handler.send_json.call_args.kwargs["status"], 401)
-        for path in ("/api/software-update/install", "/api/software-update/check", "/api/software-update/schedule", "/api/setup", "/api/system/power", "/api/system/storage/prepare", "/api/content/upload?name=test.zim"):
+        for path in ("/api/software-update/install", "/api/software-update/check", "/api/software-update/schedule", "/api/setup", "/api/system/power", "/api/system/clock", "/api/system/storage/prepare", "/api/content/upload?name=test.zim"):
             handler = self.handler(path)
             handler.do_POST()
             self.assertEqual(handler.send_json.call_args.kwargs["status"], 401)

@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Aaron Morris / A2ThreeD.
 # Browser smoke checks using local pages and deterministic fixtures.
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -74,7 +74,7 @@ class BrowserSmokeTests(unittest.TestCase):
                     "path": "test/handbook.zim", "name": "handbook.zim", "category": "test",
                     "size_bytes": 1_000_000_000, "installed": False
                 }],
-                "source": {"label": "Test catalog"}
+                "source": {"label": "Test catalog"}, "cache_available": True, "fetched_at": 1760000000
             },
         }
         route.fulfill(json=fixture.get(path, {}))
@@ -171,12 +171,10 @@ class BrowserSmokeTests(unittest.TestCase):
         self.page.reload()
         expect(self.page.get_by_role("heading", name="Installed Content")).to_be_visible()
         expect(self.page.locator("#content-progress-shell")).to_be_hidden()
-        expect(self.page.locator("#content-local-list")).to_be_hidden()
-        self.page.locator("#installed-zim-heading").click()
         expect(self.page.locator("#content-local-list")).to_be_visible()
         self.page.locator("#toggle-add-content-button").click()
         expect(self.page.locator("#content-local-list")).to_be_hidden()
-        self.page.locator("#refresh-zim-catalog-button").click()
+        expect(self.page.locator("#zim-catalog-list input[type=checkbox]")).to_be_visible()
         self.page.locator("#zim-catalog-list input[type=checkbox]").check()
         self.page.locator("#download-selected-zims-button").click()
         review = self.page.get_by_role("dialog")
@@ -185,6 +183,153 @@ class BrowserSmokeTests(unittest.TestCase):
         expect(review).to_contain_text("free afterward")
         review.get_by_role("button", name="Back").click()
         expect(review).to_be_hidden()
+        self.assertEqual(self.posts, [])
+
+    def test_catalog_saved_browsing_and_manual_refresh(self):
+        requests = []
+        cached = {"items": [
+            {"name": "guide_en_2026-01.zim", "path": "guides/guide_en_2026-01.zim", "category": "guides", "size_bytes": 100}
+        ], "source": {"label": "Test"}, "fetched_at": 1760000000, "cache_available": True, "stale": True}
+        def catalog(route):
+            requests.append(route.request.url)
+            result = dict(cached)
+            if "?refresh=1" in route.request.url:
+                result["error"] = "Mirror unavailable"
+            route.fulfill(json=result)
+        self.page.route(re.compile(r"/api/content/catalog(?:\?refresh=1)?$"), catalog)
+        self.page.goto(self.origin + "/admin/#content-add")
+        expect(self.page.locator(".zim-catalog-checkbox")).to_have_count(1)
+        expect(self.page.locator("#zim-category-filter option")).to_have_count(2)
+        expect(self.page.locator("#zim-catalog-source")).to_contain_text("Last successful check:")
+        self.assertTrue(requests and all("refresh=1" not in url for url in requests))
+        self.page.locator("#zim-catalog-filter").fill("unmatched")
+        expect(self.page.locator("#zim-catalog-list")).to_contain_text("match the selected filters")
+        self.page.locator("#zim-catalog-filter").fill("")
+        self.page.locator(".zim-catalog-checkbox").check()
+        self.page.locator("#refresh-zim-catalog-button").click()
+        expect(self.page.locator("#zim-catalog-feedback")).to_contain_text("Mirror unavailable")
+        expect(self.page.locator("#zim-catalog-feedback")).to_contain_text("Saved results are still available")
+        expect(self.page.locator("#zim-catalog-note")).to_contain_text("Mirror unavailable")
+        expect(self.page.locator(".zim-catalog-checkbox")).to_be_checked()
+        self.assertEqual(sum("?refresh=1" in url for url in requests), 1)
+        self.page.reload()
+        expect(self.page.locator(".zim-catalog-checkbox")).to_have_count(1)
+        self.assertEqual(sum("?refresh=1" in url for url in requests), 1)
+
+    def test_online_catalog_button_stays_checking_until_refresh_finishes(self):
+        cached = {"items": [{"name": "guide_en_2026-01.zim", "path": "guides/guide_en_2026-01.zim",
+                             "category": "guides", "size_bytes": 100}],
+                  "source": {"label": "Test"}, "cache_available": True, "fetched_at": 1760000000}
+        state = {"checking": False, "polls": 0}
+        def catalog(route):
+            payload = dict(cached)
+            if "?refresh=1" in route.request.url:
+                state["checking"] = True
+            elif state["checking"]:
+                state["polls"] += 1
+                if state["polls"] >= 2:
+                    state["checking"] = False
+                    cached["fetched_at"] += 1000
+                    payload = dict(cached)
+            route.fulfill(json={**payload, "refreshing": state["checking"]})
+        self.page.route(re.compile(r"/api/content/catalog(?:\?refresh=1)?$"), catalog)
+        self.page.goto(self.origin + "/admin/#content-add")
+        expect(self.page.locator(".zim-catalog-checkbox")).to_have_count(1)
+        button = self.page.locator("#refresh-zim-catalog-button")
+        expect(button).to_be_enabled()
+        self.page.evaluate("""() => {
+          const button = document.getElementById("refresh-zim-catalog-button");
+          window.catalogLabels = [];
+          new MutationObserver(() => window.catalogLabels.push(button.textContent))
+            .observe(button, {childList: true, characterData: true, subtree: true});
+        }""")
+        button.click()
+        expect(button).to_have_text("Checking…")
+        expect(self.page.locator("#zim-catalog-feedback")).to_contain_text("Checking the online catalog")
+        expect(self.page.locator("#zim-catalog-feedback")).to_contain_text("Online catalog check complete", timeout=12000)
+        expect(button).to_have_text("Check Online Catalog")
+        expect(button).to_be_enabled()
+        self.assertNotIn("Loading saved catalog…", self.page.evaluate("window.catalogLabels"))
+        self.assertEqual(state["polls"], 2)
+
+    def test_catalog_first_visit_requires_explicit_online_check(self):
+        requests = []
+        def catalog(route):
+            requests.append(route.request.url)
+            route.fulfill(json={"items": [], "cache_available": False, "fetched_at": None})
+        self.page.route(re.compile(r"/api/content/catalog(?:\?refresh=1)?$"), catalog)
+        self.page.goto(self.origin + "/admin/#content-add")
+        expect(self.page.locator("#zim-catalog-list")).to_contain_text("No saved catalog yet")
+        self.assertTrue(requests and all("refresh=1" not in url for url in requests))
+        self.page.locator("#refresh-zim-catalog-button").click()
+        expect(self.page.locator("#refresh-zim-catalog-button")).to_be_enabled()
+        self.assertEqual(sum("?refresh=1" in url for url in requests), 1)
+
+    def test_library_filters_drive_capacity_and_update_preview(self):
+        gb = 1024**3
+        content = {
+            "mode": "full", "profile": "standard", "automatic_updates": {"enabled": False},
+            "installed_count": 2, "installed_size_bytes": 3 * gb, "install_dir": "/media/SSD/library",
+            "install_destinations": [
+                {"path": "/library", "location": "internal", "label": "Internal",
+                 "size_bytes": 16 * gb, "used_bytes": 6 * gb, "free_bytes": 10 * gb},
+                {"path": "/media/SSD/library", "location": "external", "label": "USB SSD",
+                 "size_bytes": 64 * gb, "used_bytes": 4 * gb, "free_bytes": 60 * gb},
+            ],
+            "installed_items": [
+                {"name": "guide_en_2026-01.zim", "location": "internal", "size_bytes": gb},
+                {"name": "wikimed_en_2026-01.zim", "location": "external", "size_bytes": 2 * gb,
+                 "resolved_path": "/media/SSD/library/wikimed_en_2026-01.zim"},
+            ],
+        }
+        self.page.route("**/api/content", lambda route: route.fulfill(json=content))
+        self.page.route(re.compile(r"/api/content/catalog(?:\?refresh=1)?$"), lambda route: route.fulfill(json={
+            "source": {"label": "Test"}, "items": [
+                {"name": name, "path": "test/" + name, "category": "test", "size_bytes": gb}
+                for name in ["guide_en_2026-02.zim", "guide_en_2026-04.zim", "wikimed_en_2025-04.zim"]
+            ]
+        }))
+        self.page.goto(self.origin + "/admin/#content")
+        expect(self.page.locator("#content-metrics")).to_contain_text("60.0 GB")
+        expect(self.page.locator("#content-drives > div")).to_contain_text(["1.0 GB content", "2.0 GB content"])
+        self.page.locator("#local-search").fill("wikimed")
+        expect(self.page.locator(".zim-installed-entry")).to_have_count(1)
+        self.page.locator(".local-zim-checkbox").check()
+        self.page.locator("#local-search").fill("")
+        self.page.locator("#local-drive").select_option(label="Internal")
+        expect(self.page.locator("#content-local-list")).not_to_contain_text("wikimed")
+        expect(self.page.locator("#local-total")).to_contain_text("1 selected")
+        self.page.locator("#clear-local-zims-button").click()
+        expect(self.page.locator("#local-selection")).to_be_hidden()
+        self.page.locator("#check-editions").click()
+        review = self.page.get_by_role("dialog")
+        expect(review).to_contain_text("guide_en_2026-04.zim")
+        expect(review).not_to_contain_text("guide_en_2026-02.zim")
+        review.get_by_role("button", name="Back").click()
+        self.page.locator("#toggle-add-content-button").click()
+        self.page.locator("#select-all-zims-button").click()
+        expect(self.page.locator("#download-total")).to_contain_text("2 selected · 1 to download · 1.0 GB")
+        self.page.locator("#toggle-add-content-button").click()
+        expect(self.page.locator("#installed-zim-files")).to_be_visible()
+        for width in (390, 1280):
+            self.page.set_viewport_size({"width": width, "height": 844})
+            self.assertTrue(self.page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        expect(self.page.locator('.section-tabs a[href="#content"]')).to_have_attribute("aria-current", "page")
+        self.assertEqual(self.posts, [])
+
+    def test_usb_import_from_content_requires_explicit_confirmation(self):
+        self.page.route("**/api/files/zim-import", lambda route: route.fulfill(json={
+            "drives": [{"display_name": "Backup", "path": "/dev/sda1"}],
+            "libraries": [{"label": "Internal", "path": "/library", "selected": True}],
+        }))
+        self.page.goto(self.origin + "/admin/#content")
+        self.page.locator("#toggle-add-content-button").click()
+        self.page.get_by_role("button", name="Import from USB").click()
+        self.page.get_by_role("button", name="Choose USB Drive").click()
+        expect(self.page.locator("#zim-import-dialog")).to_be_visible()
+        expect(self.page.locator("#zim-import-library")).to_have_value("/library")
+        self.page.locator("#zim-import-cancel").click()
+        expect(self.page.locator("#zim-import-dialog")).to_be_hidden()
         self.assertEqual(self.posts, [])
 
     def test_content_set_review_blocks_oversized_download_and_requires_downgrade_confirmation(self):
@@ -257,6 +402,90 @@ class BrowserSmokeTests(unittest.TestCase):
         expect(button).to_be_hidden()
         expect(self.page.locator("#content-action-status")).to_contain_text("Working on your content")
 
+    def test_files_search_selection_and_folder_navigation(self):
+        roots = [{"id": "media", "label": "Media", "path": "/media"}]
+        def entry(name, folder=False):
+            return {"name": name, "path": "/media/" + name, "is_dir": folder,
+                    "size_bytes": 0 if folder else 1024, "size_label": "1 KB", "modified_at": "2026-12-22"}
+        def listing(route):
+            child = "photos" in route.request.url
+            route.fulfill(json={"path": "/media/photos" if child else "/media",
+                                "parent_path": "/media" if child else None,
+                                "entries": [] if child else [entry("photos", True), entry("notes.txt"), entry("guide.zim")],
+                                "roots": roots, "usb_connected": False, "unmounted_usb": []})
+        self.page.route(re.compile(r"/api/files(?:\?.*)?$"), listing)
+        self.page.route("**/api/content", lambda route: route.fulfill(json={
+            "install_dir": "/library/zims", "install_destinations": [{"path": "/library/zims", "label": "Internal Library", "free_bytes": 1000000}]
+        }))
+        self.page.goto(self.origin + "/admin/#files")
+        toolbar = self.page.locator("#files-selection-toolbar")
+        expect(self.page.locator("#files-results")).to_have_text("1 folder · 2 files")
+        self.assertGreaterEqual(self.page.locator("#files-search").bounding_box()["height"], 44)
+        expect(toolbar).to_be_hidden()
+        self.page.get_by_role("radio", name="Select guide.zim").check()
+        expect(toolbar).to_contain_text("guide.zim")
+        expect(self.page.locator("#import-selected-zim")).to_be_visible()
+        self.page.once("dialog", lambda dialog: dialog.dismiss())
+        self.page.locator("#import-selected-zim").click()
+        expect(self.page.locator("#files-action-status")).to_have_text("Import canceled.")
+        self.page.locator("#files-search").fill("notes")
+        expect(toolbar).to_be_hidden()
+        expect(self.page.locator("#files-list")).not_to_contain_text("guide.zim")
+        self.page.get_by_role("radio", name="Select notes.txt").check()
+        expect(toolbar).to_be_visible()
+        expect(self.page.locator("#import-selected-zim")).to_be_hidden()
+        self.page.locator("#clear-file-selection").click()
+        expect(toolbar).to_be_hidden()
+        self.page.locator("#files-search").clear()
+        self.page.locator("#files-list").get_by_role("button", name=re.compile("photos")).click()
+        expect(self.page.locator("#files-path")).to_contain_text("photos")
+        expect(self.page.locator("#files-list")).to_have_text("This folder is empty.")
+        self.page.locator("#files-path").get_by_role("button", name="Media").click()
+        expect(self.page.locator("#files-list")).to_contain_text("guide.zim")
+        self.assertEqual(self.posts, [])
+
+    def test_storage_groups_partitions_and_reviews_preparation(self):
+        disk = {"total_bytes": 16_000_000_000, "used_bytes": 4_000_000_000, "free_bytes": 12_000_000_000}
+        drive = {"path": "/dev/sda", "model": "Test USB", "transport": "usb",
+                 "size_bytes": 64_000_000_000, "can_prepare": True, "disk_sequence": "42"}
+        def volume(number, label):
+            return {"path": f"/dev/sda{number}", "parent_path": "/dev/sda", "transport": "usb",
+                    "is_partition": True, "mounted": True, "can_unmount": True, "filesystem": "ext4",
+                    "label": label, "mountpoint": f"/media/{label}", "location": "external",
+                    "size_bytes": 32_000_000_000, "used_bytes": 8_000_000_000, "free_bytes": 24_000_000_000}
+        library = volume(1, "Library")
+        maps = volume(2, "Maps")
+        storage = {"disk": disk, "preppercache_bytes": 1_000_000_000,
+                   "volumes": [drive, library, maps], "targets": []}
+        self.page.route("**/api/system/health", lambda route: route.fulfill(json={"storage": storage}))
+        for name, target in (("content", library), ("maps", maps)):
+            path = target["mountpoint"] + "/data"
+            self.page.route(f"**/api/{name}", lambda route, path=path, target=target: route.fulfill(json={
+                "install_dir": path, "install_destinations": [{"path": path, "label": target["label"]}]
+            }))
+        self.page.goto(self.origin + "/admin/#storage")
+        card = self.page.locator('[data-storage-device="/dev/sda"]')
+        expect(card).to_have_count(1)
+        expect(card.locator(".storage-volume")).to_have_count(2)
+        expect(card.locator('[data-volume-path="/dev/sda1"]')).to_have_text("Library downloads")
+        expect(card.locator('[data-volume-path="/dev/sda2"]')).to_have_text("Map downloads")
+        expect(self.page.locator('#storage-download-destinations a[href="#content"]')).to_have_attribute("data-icon", "⌘")
+        expect(self.page.locator('#storage-download-destinations a[href="#maps"]')).to_have_attribute("data-icon", "⌖")
+        expect(self.page.locator("#storage-browse-internal")).to_have_attribute("data-icon", "🗂")
+        expect(card.locator('[data-storage-action="browse"]').first).to_have_attribute("data-icon", "🗂")
+        prepare = card.get_by_role("button", name=re.compile("Prepare for PrepperCache"))
+        expect(prepare).to_be_hidden()
+        card.get_by_text("Manage Drive", exact=True).click()
+        prepare.click()
+        dialog = self.page.locator("#usb-prepare-dialog")
+        expect(dialog).to_be_visible()
+        expect(dialog).to_contain_text("/dev/sda")
+        expect(dialog).to_contain_text("permanently erases all partitions")
+        expect(self.page.locator("#usb-prepare-confirm")).not_to_be_checked()
+        self.page.locator("#usb-prepare-cancel").click()
+        expect(dialog).to_be_hidden()
+        self.assertEqual(self.posts, [])
+
     def test_file_management_rebuilds_kiwix_without_leaving_the_panel(self):
         actions = []
 
@@ -270,6 +499,7 @@ class BrowserSmokeTests(unittest.TestCase):
 
         self.page.route("**/api/apply", apply)
         self.page.goto(self.origin + "/admin/#files")
+        self.page.locator("#files-maintenance > summary").click()
         button = self.page.get_by_role("button", name="Rebuild Kiwix Library")
         expect(button).to_be_enabled()
         button.click()
@@ -296,8 +526,13 @@ class BrowserSmokeTests(unittest.TestCase):
         ))
         for panel in ("content", "files"):
             self.page.goto(self.origin + f"/admin/#{panel}")
+            if panel == "content":
+                self.page.locator("#toggle-add-content-button").click()
+                self.page.get_by_role("button", name="Upload Files").click()
+            else:
+                self.page.locator("#files-upload-button").click()
             section = self.page.locator(".panel-group.active [data-zim-upload]")
-            expect(section.get_by_role("button", name="Choose ZIM Files")).to_be_visible()
+            expect(section.get_by_role("button", name="Choose ZIM Files")).to_be_enabled()
             if panel == "content":
                 section.locator('input[type="file"]').set_input_files({
                     "name": "local.zim", "mimeType": "application/octet-stream", "buffer": b"example archive",
@@ -310,7 +545,13 @@ class BrowserSmokeTests(unittest.TestCase):
                 }""")
                 section.locator(".zim-upload-drop").dispatch_event("drop", {"dataTransfer": transfer})
                 transfer.dispose()
-            expect(section.get_by_role("status")).to_contain_text("Kiwix library rebuild started")
+            review = self.page.locator("#download-review")
+            expect(review).to_be_visible()
+            expect(review).to_contain_text("local.zim")
+            self.assertEqual(len(uploaded), 0 if panel == "content" else 1)
+            review.get_by_role("button", name="Start Upload").click()
+            status = section.get_by_role("status") if panel == "content" else self.page.locator("#files-upload-message")
+            expect(status).to_contain_text("Kiwix library rebuild started")
         self.assertEqual(uploaded, [b"example archive", b"example archive"])
 
     def test_software_check_review_install_and_reconnect(self):
@@ -375,13 +616,414 @@ class BrowserSmokeTests(unittest.TestCase):
         self.page.goto(self.origin + "/admin/")
         expect(self.page.get_by_role("heading", name="Welcome to PrepperCache")).to_be_visible()
         expect(self.page.locator("#dashboard-library")).to_have_text("4")
+        expect(self.page.locator("#dashboard-storage")).to_be_visible()
+        expect(self.page.locator("#settings-dashboard").get_by_role("heading", name="Storage", exact=True)).to_have_count(0)
+        self.assertEqual(self.page.locator('.settings-panels a[href^="#"]').evaluate_all("""links => links
+          .map(link => ({href: link.getAttribute("href"), icon: link.dataset.icon || link.querySelector(".dashboard-icon-mark, .settings-link-icon")?.textContent}))
+          .filter(item => item.icon !== settingsPanelIcon(item.href))"""), [])
         expect(self.page.get_by_label("Settings Layout")).to_have_count(0)
         navigation = self.page.get_by_role("navigation", name="Settings sections")
         expect(navigation).to_be_hidden()
-        self.page.get_by_role("button", name="Menu").click()
+        menu = self.page.get_by_role("button", name="Menu")
+        menu.click()
+        expect(navigation).to_be_visible()
+        expect(menu).to_have_attribute("aria-expanded", "true")
+        navigation.get_by_role("link", name="About").focus()
+        self.page.keyboard.press("Escape")
+        expect(navigation).to_be_hidden()
+        expect(menu).to_be_focused()
+        menu.click()
         navigation.get_by_role("link", name="About").click()
         expect(navigation).to_be_hidden()
-        expect(self.page.get_by_role("heading", name="About PrepperCache")).to_be_visible()
+        heading = self.page.get_by_role("heading", name="About PrepperCache")
+        expect(heading).to_be_visible()
+        expect(heading).to_be_focused()
+        skip = self.page.get_by_role("link", name="Skip to settings content")
+        skip.focus()
+        self.page.keyboard.press("Enter")
+        expect(heading).to_be_focused()
+        self.assertTrue(self.page.url.endswith("#about"))
+
+    def test_phase_six_responsive_settings(self):
+        for width in (320, 390, 768, 1280):
+            self.page.set_viewport_size({"width": width, "height": 844})
+            for route, panel in (("dashboard", "dashboard"), ("system", "system"), ("wifi", "wifi"),
+                                 ("content", "content"), ("content-add", "content"), ("maps", "maps"),
+                                 ("maps-add", "maps"), ("files", "files"), ("storage", "storage"), ("about", "about")):
+                with self.subTest(width=width, route=route):
+                    self.page.goto(self.origin + "/admin/#" + route)
+                    active = self.page.locator(f'[data-panel-group="{panel}"].active')
+                    expect(active).to_be_visible()
+                    self.assertTrue(active.evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
+                    self.assertTrue(self.page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"))
+                    if width <= 768:
+                        menu = self.page.get_by_role("button", name="Menu")
+                        self.assertGreaterEqual(menu.bounding_box()["height"], 44)
+                        menu.click()
+                        nav = self.page.get_by_role("navigation", name="Settings sections")
+                        self.assertTrue(nav.locator(".tab-button").evaluate_all("links => links.every(link => link.getBoundingClientRect().height >= 44)"))
+                        self.page.keyboard.press("Escape")
+                        expect(nav).to_be_hidden()
+
+    def test_dashboard_readiness_alerts_and_recovery(self):
+        health = {"disk": {"total_bytes": 100000000000, "used_bytes": 95000000000, "free_bytes": 5000000000},
+                  "services": [{"id": service, "exists": True, "label": service, "active_state": "active"}
+                               for service in ("portal", "kiwix", "nginx")]}
+        health["services"][1]["active_state"] = "failed"
+        content = {"installed_count": 0, "installed_items": [], "install_dir": "/media/library/zims",
+                   "install_destinations": []}
+        maps = {"available_files": [], "invalid_files": [], "active_valid": False}
+        apply = {"status": "failed", "failed_download_names": ["guide.zim"]}
+        map_job = {"status": "running"}
+        self.page.route("**/api/system/health", lambda route: route.fulfill(json=health))
+        self.page.route("**/api/content", lambda route: route.fulfill(json=content))
+        self.page.route("**/api/maps", lambda route: route.fulfill(json=maps))
+        self.page.route("**/api/apply", lambda route: route.fulfill(json=apply))
+        self.page.route("**/api/maps/sync", lambda route: route.fulfill(json=map_job))
+        self.page.goto(self.origin + "/admin/#dashboard")
+        expect(self.page.locator("#dashboard-readiness-status")).to_have_text("Needs attention")
+        expect(self.page.locator("#dashboard-readiness-status")).to_have_attribute("data-readiness", "attention")
+        alerts = self.page.locator("#dashboard-alerts")
+        expect(alerts).to_contain_text("Kiwix library is not running")
+        expect(alerts).to_contain_text("critically low space")
+        expect(alerts).to_contain_text("Library download destination unavailable")
+        expect(alerts).to_contain_text("Content operation needs attention")
+        expect(alerts).to_contain_text("Map operation in progress")
+        expect(alerts.get_by_role("link", name="Add Content")).to_have_attribute("href", "#content-add")
+        expect(alerts.get_by_role("link", name="Add Maps")).to_have_attribute("href", "#maps-add")
+        expect(alerts.get_by_role("link", name="Open System")).to_have_attribute("href", "#system")
+        expect(alerts.get_by_role("link", name="Add Content")).to_have_attribute("data-icon", "⌘")
+        expect(alerts.get_by_role("link", name="Add Maps")).to_have_attribute("data-icon", "⌖")
+        expect(alerts.get_by_role("link", name="Open System")).to_have_attribute("data-icon", "⚙")
+        self.assertEqual(alerts.locator("li").first.get_attribute("data-tone"), "error")
+        for width in (390, 1280):
+            self.page.set_viewport_size({"width": width, "height": 844})
+            self.assertTrue(self.page.locator("#settings-dashboard").evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
+        health["disk"].update(used_bytes=75000000000, free_bytes=25000000000)
+        health["services"][1]["active_state"] = "active"
+        content.update(installed_count=4, install_dir="/library/zims", install_destinations=[
+            {"path": "/library/zims", "location": "internal", "mounted": True}])
+        maps.update(available_files=["oregon.pmtiles"], active_valid=True)
+        apply.update(status="succeeded", failed_download_names=[])
+        map_job["status"] = "succeeded"
+        self.page.locator("#dashboard-refresh-button").click()
+        expect(self.page.locator("#dashboard-readiness-status")).to_have_text("Ready for offline use")
+        expect(self.page.locator("#dashboard-readiness-status")).to_have_attribute("data-readiness", "ready")
+        expect(alerts.locator("li")).to_have_count(0)
+        self.assertEqual(self.posts, [])
+        self.page.route("**/api/system/health", lambda route: route.fulfill(status=503, json={"error": "Unknown"}))
+        self.page.locator("#dashboard-refresh-button").click()
+        expect(self.page.locator("#dashboard-readiness-status")).to_have_text("Checks incomplete")
+        expect(self.page.locator("#dashboard-readiness-status")).to_have_attribute("data-readiness", "incomplete")
+        expect(alerts).to_contain_text("Some checks are unavailable")
+
+    def test_content_and_maps_workspace_navigation(self):
+        self.page.goto(self.origin + "/admin/#content")
+        add = self.page.locator("#toggle-add-content-button")
+        add.click()
+        expect(self.page).to_have_url(self.origin + "/admin/#content-add")
+        expect(self.page.locator("#add-more-content-card")).to_be_visible()
+        expect(self.page.locator('[data-panel="content"]')).to_have_attribute("aria-current", "page")
+        self.page.locator('[data-add-source="upload"]').click()
+        self.page.go_back()
+        expect(self.page.locator("#installed-zim-files")).to_be_visible()
+        self.page.go_forward()
+        expect(self.page.locator("#add-upload")).to_be_visible()
+        self.page.reload()
+        expect(self.page.locator("#add-more-content-card")).to_be_visible()
+        add.click()
+        expect(self.page).to_have_url(self.origin + "/admin/#content")
+
+        self.page.goto(self.origin + "/admin/#maps")
+        self.page.locator("#toggle-add-maps-button").click()
+        expect(self.page).to_have_url(self.origin + "/admin/#maps-add")
+        expect(self.page.locator("#add-maps-card")).to_be_visible()
+        self.page.go_back()
+        expect(self.page.locator("#add-maps-card")).to_be_hidden()
+        self.page.go_forward()
+        expect(self.page.locator("#add-maps-card")).to_be_visible()
+        self.page.goto(self.origin + "/admin/#maps-add")
+        self.page.locator("#back-button").click()
+        expect(self.page).to_have_url(self.origin + "/admin/#maps")
+
+    def test_hotspot_operating_state_and_http_errors(self):
+        ap = {"enabled": True, "running": False, "ssid": "Cabin Wi-Fi",
+              "services": {"hostapd": "failed"}}
+        self.page.route("**/api/system/access-point", lambda route: route.fulfill(json=ap))
+        self.page.route("**/api/system/health", lambda route: route.fulfill(status=503, json={"error": "Unavailable"}))
+        self.page.goto(self.origin + "/admin/#wifi")
+        expect(self.page.locator("#ap-status")).to_have_text("Failed")
+        expect(self.page.locator("#toggle-ap-button")).to_have_text("Retry Hotspot")
+        expect(self.page.locator("#disable-ap-button")).to_be_visible()
+        ap.update(running=True, services={"hostapd": "active"})
+        self.page.evaluate("loadSystemPanelData()")
+        expect(self.page.locator("#ap-status")).to_have_text("Running")
+        expect(self.page.locator("#toggle-ap-button")).to_have_text("Disable Hotspot")
+        expect(self.page.locator("#disable-ap-button")).to_be_hidden()
+        self.page.route("**/api/system/access-point", lambda route: route.fulfill(status=503, json={"error": "Unavailable"}))
+        self.page.evaluate("loadSystemPanelData()")
+        expect(self.page.locator("#ap-status")).to_have_text("Hotspot status unavailable")
+        expect(self.page.locator("#toggle-ap-button")).to_be_disabled()
+        self.assertEqual(self.posts, [])
+
+    def test_clock_sync_and_ntp_toggle(self):
+        clock = {"supported": True, "epoch_seconds": 1800000000, "timezone": "UTC", "rtc_detected": False,
+                 "ntp_available": True, "ntp_enabled": True, "ntp_synchronized": False}
+        actions = []
+        def status(route):
+            if route.request.method == "POST":
+                body = route.request.post_data_json
+                actions.append(body)
+                if body["action"] == "set-ntp":
+                    clock["ntp_enabled"] = body["enabled"]
+                else:
+                    clock["epoch_seconds"] = body["epoch_seconds"]
+            route.fulfill(json=clock)
+        self.page.route("**/api/system/clock", status)
+        self.page.goto(self.origin + "/admin/#system")
+        expect(self.page.locator("#clock-status")).to_have_text("NTP enabled · not synchronized")
+        expect(self.page.locator("#clock-ntp")).to_be_checked()
+        expect(self.page.locator("#clock-rtc")).to_have_text("Not detected")
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.page.locator("#clock-sync-client").click()
+        expect(self.page.locator("#clock-action-status")).to_have_text("Clock settings updated.")
+        self.assertEqual(actions[0]["action"], "set-time")
+        self.assertIs(type(actions[0]["epoch_seconds"]), int)
+        self.assertTrue(actions[0]["confirmed"])
+        expect(self.page.locator("#clock-ntp")).to_be_checked()
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.page.locator("#clock-ntp").uncheck()
+        expect(self.page.locator("#clock-status")).to_have_text("NTP disabled")
+        self.assertEqual(actions[-1], {"action": "set-ntp", "enabled": False, "confirmed": True})
+
+    def test_storage_warning_boundaries(self):
+        self.page.goto(self.origin + "/admin/#dashboard")
+        result = self.page.evaluate("[0, .05, .0501, .06, .15, .1501, .20, null].map(storageFreeSeverity)")
+        self.assertEqual(result, ["critical", "critical", "warning", "warning", "warning", "", "", ""])
+
+    def test_system_sections_and_service_confirmation(self):
+        health = {"temperature_c": 49.5, "cpu": {"load_percent": 23},
+                  "memory": {"used_percent": 42, "total_bytes": 2000000000, "available_bytes": 1160000000},
+                  "uptime": "2h", "services": [
+                      {"id": "portal", "label": "Portal", "exists": True, "active_state": "active", "enabled_state": "enabled"},
+                      {"id": "kiwix", "label": "Kiwix", "exists": True, "active_state": "failed", "enabled_state": "enabled"}]}
+        self.page.route("**/api/system/health", lambda route: route.fulfill(json=health))
+        self.page.goto(self.origin + "/admin/#system")
+        expect(self.page.locator("#system-health-status")).to_have_text("Device responding")
+        expect(self.page.locator("#system-temp-status")).to_contain_text("49.5")
+        expect(self.page.locator("#system-services-status")).to_have_text("1 failed · 1 active")
+        expect(self.page.get_by_role("heading", name="Maintenance & Power")).to_be_visible()
+        self.page.once("dialog", lambda dialog: dialog.dismiss())
+        self.page.locator('[data-service-id="kiwix"]').click()
+        self.assertEqual(self.posts, [])
+        for width in (390, 1280):
+            self.page.set_viewport_size({"width": width, "height": 844})
+            self.assertTrue(self.page.locator('[data-panel-group="system"]').evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
+        self.page.route("**/api/system/health", lambda route: route.fulfill(status=503, json={"error": "Unavailable"}))
+        self.page.evaluate("loadSystemPanelData()")
+        expect(self.page.locator("#system-health-status")).to_have_text("Device status unavailable")
+        expect(self.page.locator("#system-services-status")).to_have_text("Status unavailable")
+
+    def test_wifi_unsaved_settings_and_client_refresh(self):
+        ap = {"enabled": False, "running": False, "ssid": "Cabin Wi-Fi",
+              "address": "10.7.0.1", "passphrase": "test passphrase", "services": {}}
+        actions = []
+        def hotspot(route):
+            if route.request.method == "POST":
+                body = route.request.post_data_json
+                actions.append(body)
+                if body["action"] == "start":
+                    ap.update(enabled=True, running=True)
+            route.fulfill(json=ap)
+        self.page.route("**/api/system/access-point", hotspot)
+        clients = {"running": True, "clients": [
+            {"hostname": "Tablet <test>", "connected": True, "ip": "10.7.0.50", "mac": "00:11:22:33:44:55"},
+            {"hostname": "Old phone", "connected": False}]}
+        self.page.route("**/api/system/access-point/clients", lambda route: route.fulfill(json=clients))
+        self.page.goto(self.origin + "/admin/#wifi")
+        expect(self.page.locator("#ap-status")).to_have_text("Disabled")
+        self.page.locator("#ap-ssid").fill("Unsaved network")
+        expect(self.page.locator("#ap-edit-status")).to_have_text("Unsaved changes")
+        self.page.evaluate("loadSystemPanelData()")
+        expect(self.page.locator("#ap-ssid")).to_have_value("Unsaved network")
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.page.locator("#toggle-ap-button").click()
+        expect(self.page.locator("#ap-status")).to_have_text("Running")
+        self.assertEqual(actions, [{"action": "start"}])
+        expect(self.page.locator("#ap-ssid")).to_have_value("Unsaved network")
+        self.page.locator("#reset-ap-button").click()
+        expect(self.page.locator("#ap-ssid")).to_have_value("Cabin Wi-Fi")
+        expect(self.page.locator("#ap-edit-status")).to_have_text("Saved configuration")
+        self.page.locator("#toggle-ap-clients-button").click()
+        expect(self.page.locator("#ap-clients-status")).to_have_text("1 connected · 1 lease only")
+        expect(self.page.get_by_role("heading", name="Tablet <test>")).to_be_visible()
+        clients["clients"] = []
+        self.page.locator("#refresh-ap-clients-button").click()
+        expect(self.page.locator("#ap-clients-status")).to_have_text("0 connected · 0 lease only")
+        expect(self.page.locator("#ap-clients-panel")).to_have_text("No connected devices or DHCP leases found.")
+        for width in (390, 1280):
+            self.page.set_viewport_size({"width": width, "height": 844})
+            self.assertTrue(self.page.locator('[data-panel-group="wifi"]').evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
+
+    def test_map_theme_feedback_and_completed_job(self):
+        maps = {"flavor": "light", "active_valid": True, "available_files": [], "inventory": []}
+        self.page.route("**/api/maps", lambda route: route.fulfill(json=maps))
+        self.page.route("**/api/maps/settings", lambda route: route.fulfill(json={**maps, "flavor": "dark"}))
+        now = datetime.now(timezone.utc)
+        job = {"status": "succeeded", "operation": "regions", "completed_files": ["oregon.pmtiles"],
+               "started_at": (now - timedelta(minutes=5)).isoformat(), "finished_at": (now - timedelta(minutes=4)).isoformat()}
+        unavailable = False
+        def sync(route):
+            route.fulfill(status=503 if unavailable else 200, json=job)
+        self.page.route("**/api/maps/sync", sync)
+        self.page.goto(self.origin + "/admin/#maps")
+        expect(self.page.locator("#maps-progress-label")).to_have_text("Complete")
+        expect(self.page.locator("#maps-progress-value")).to_have_text("100%")
+        self.page.wait_for_function("mapInventoryReady && mapJobKnown")
+        metrics = self.page.locator("#maps-metrics").bounding_box()
+        card = self.page.locator("#map-job-card").bounding_box()
+        self.assertLessEqual(metrics["y"] + metrics["height"], card["y"])
+        self.page.locator("#map-flavor").select_option("dark")
+        self.page.locator("#save-map-button").click()
+        expect(self.page.locator("#map-theme-status")).to_have_text("Map settings saved.")
+        expect(self.page.locator("#maps-local-list")).to_be_visible()
+        self.page.locator("#dismiss-map-job").click()
+        expect(self.page.locator("#map-job-card")).to_be_hidden()
+        self.page.wait_for_function("!mapJobPollPending")
+        self.page.evaluate("loadMapSyncState()")
+        expect(self.page.locator("#map-job-card")).to_be_hidden()
+        self.page.goto(self.origin + "/admin/#files")
+        self.page.goto(self.origin + "/admin/#maps")
+        self.page.wait_for_function("mapJobKnown")
+        expect(self.page.locator("#map-job-card")).to_be_hidden()
+        self.page.reload()
+        self.page.wait_for_function("mapJobKnown")
+        expect(self.page.locator("#map-job-card")).to_be_hidden()
+        unavailable = True
+        self.page.wait_for_function("!mapJobPollPending")
+        self.page.evaluate("loadMapSyncState()")
+        expect(self.page.locator("#map-job-connection-note")).to_contain_text("Waiting to reconnect")
+        expect(self.page.locator("#map-job-card")).to_be_hidden()
+        unavailable = False
+        job.update(started_at=(now - timedelta(days=2, minutes=1)).isoformat(),
+                   finished_at=(now - timedelta(days=2)).isoformat())
+        self.page.wait_for_function("!mapJobPollPending")
+        self.page.evaluate("loadMapSyncState()")
+        self.page.wait_for_function("mapJobKnown")
+        expect(self.page.locator("#map-job-card")).to_be_hidden()
+        job.update(started_at=(now - timedelta(minutes=2)).isoformat(), finished_at=now.isoformat())
+        self.page.wait_for_function("!mapJobPollPending")
+        self.page.evaluate("loadMapSyncState()")
+        expect(self.page.locator("#map-job-card")).to_be_visible()
+        job.update(status="failed", error="Download failed.")
+        self.page.wait_for_function("!mapJobPollPending")
+        self.page.evaluate("loadMapSyncState()")
+        expect(self.page.locator("#map-job-card")).to_be_visible()
+        expect(self.page.locator("#maps-summary-status")).to_have_text("Download failed.")
+        expect(self.page.locator("#dismiss-map-job")).to_be_hidden()
+
+    def test_maps_inventory_filters_and_add_workspace(self):
+        maps = {
+            "flavor": "light", "active_file": "state-wa.pmtiles", "active_valid": True,
+            "inventory": [
+                {"name": "state-wa.pmtiles", "size_bytes": 1024**3, "valid": True, "external": False},
+                {"name": "country-ca.pmtiles", "size_bytes": 2*1024**3, "valid": True, "external": True},
+                {"name": "broken.pmtiles", "size_bytes": 512, "valid": False, "external": True, "error": "Invalid header"},
+            ],
+            "state_regions": {"state-wa.pmtiles": {"title": "Washington"}},
+            "install_dir": "/maps",
+            "install_destinations": [{"path": "/maps", "label": "Internal Storage", "free_bytes": 4*1024**3, "size_bytes": 16*1024**3}]
+        }
+        self.page.route("**/api/maps", lambda route: route.fulfill(json=maps))
+        self.page.route("**/api/maps/regions", lambda route: route.fulfill(json={"regions": []}))
+        self.page.route("**/api/maps/countries", lambda route: route.fulfill(json={"countries": [], "bundles": []}))
+        self.page.goto(self.origin + "/admin/#maps")
+        expect(self.page.locator("#maps-local-list")).to_contain_text("Washington")
+        expect(self.page.locator("#map-job-card")).to_be_hidden()
+        expect(self.page.locator("#maps-default")).to_have_value("state-wa.pmtiles")
+        self.page.locator("#maps-local-search").fill("washington")
+        self.page.locator("#select-all-local-maps-button").click()
+        self.page.locator("#maps-local-search").fill("")
+        self.page.locator("#maps-local-drive").select_option("external")
+        expect(self.page.locator("#maps-local-list")).not_to_contain_text("Washington")
+        expect(self.page.locator("#maps-local-total")).to_contain_text("1 selected")
+        self.page.locator("#maps-local-status").select_option("invalid")
+        expect(self.page.locator("#maps-local-list")).to_contain_text("Invalid header")
+        self.page.locator("#select-all-local-maps-button").click()
+        expect(self.page.locator("#maps-local-total")).to_contain_text("2 selected")
+        self.page.locator("#clear-local-maps-button").click()
+        expect(self.page.locator("#maps-local-selection")).to_be_hidden()
+        self.page.locator("#toggle-add-maps-button").click()
+        expect(self.page.locator("#maps-home")).to_be_hidden()
+        expect(self.page.locator("#maps-add-target #maps-install-target")).to_be_visible()
+        self.page.locator('[data-map-source="countries"]').click()
+        expect(self.page.locator("#maps-source-countries")).to_be_visible()
+        expect(self.page.locator("#maps-source-regions")).to_be_hidden()
+        self.page.go_back()
+        expect(self.page.locator("#maps-home-target #maps-install-target")).to_be_visible()
+        self.page.go_forward()
+        expect(self.page.locator("#maps-source-countries")).to_be_visible()
+        for width in (390, 1280):
+            self.page.set_viewport_size({"width": width, "height": 844})
+            self.assertTrue(self.page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        self.assertEqual(self.posts, [])
+
+    def test_map_download_reviews_and_custom_bounds(self):
+        maps = {"active_valid": False, "inventory": [], "install_dir": "/maps",
+                "install_destinations": [{"path": "/maps", "label": "Internal Storage", "free_bytes": 1024**3, "size_bytes": 16*1024**3}]}
+        self.page.route("**/api/maps", lambda route: route.fulfill(json=maps))
+        self.page.route("**/api/maps/regions", lambda route: route.fulfill(json={"regions": [
+            {"id": "pnw", "name": "Pacific Northwest", "states": [
+                {"name": "Washington", "filename": "state-wa.pmtiles", "installed": False, "estimated_bytes": 2*1024**3}
+            ]}
+        ]}))
+        self.page.route("**/api/maps/countries", lambda route: route.fulfill(json={
+            "countries": [{"id": "CA", "name": "Canada", "installed": False, "missing_bytes": 512*1024**2}], "bundles": []
+        }))
+        self.page.goto(self.origin + "/admin/#maps-add")
+        region = self.page.locator("#maps-catalog-list input[type=checkbox]")
+        expect(region).to_be_enabled()
+        region.check()
+        self.page.locator("#sync-maps-button").click()
+        expect(self.page.locator("#download-review-space")).to_contain_text("exceeds available space")
+        expect(self.page.locator("#download-review-confirm")).to_be_disabled()
+        self.page.locator("#download-review").get_by_role("button", name="Back").click()
+        self.page.locator('[data-map-source="countries"]').click()
+        self.page.locator("#country-map-filter").fill("CA")
+        self.page.locator("#country-map-list input[type=checkbox]").check()
+        self.page.locator("#install-country-maps").click()
+        expect(self.page.locator("#download-review-space")).to_contain_text("Internal Storage")
+        expect(self.page.locator("#download-review-confirm")).to_be_enabled()
+        self.page.locator("#download-review").get_by_role("button", name="Back").click()
+        self.page.locator('[data-map-source="custom"]').click()
+        for field, value in {"name": "my-area", "west": "-122", "east": "-123", "south": "45", "north": "46"}.items():
+            self.page.locator(f"#custom-map-{field}").fill(value)
+        self.page.locator("#review-custom-map").click()
+        expect(self.page.locator("#custom-map-note")).to_contain_text("west less than east")
+        self.page.locator("#custom-map-east").fill("-121")
+        self.page.locator("#review-custom-map").click()
+        expect(self.page.locator("#download-review")).to_be_visible()
+        expect(self.page.locator("#download-review-space")).to_contain_text("Size unavailable")
+        expect(self.page.locator("#download-review-confirm")).to_have_text("Start Build")
+        self.page.locator("#download-review").get_by_role("button", name="Back").click()
+        self.assertEqual(self.posts, [])
+        requests = []
+        running = {"status": "running", "operation": "build", "current_file": "custom-my-area.pmtiles",
+                   "current_index": 1, "total_files": 1, "progress_percent": 0}
+
+        def build(route):
+            requests.append(route.request.post_data_json)
+            route.fulfill(json=running)
+
+        self.page.route("**/api/maps/build", build)
+        self.page.route("**/api/maps/sync", lambda route: route.fulfill(json=running if requests else {"status": "idle"}))
+        self.page.locator("#review-custom-map").click()
+        self.page.locator("#download-review-confirm").click()
+        expect(self.page.locator("#map-job-card")).to_be_visible()
+        expect(self.page.locator("#maps-progress-label")).to_have_text("Building custom map")
+        expect(self.page.locator("#cancel-map-build")).to_be_visible()
+        expect(self.page.locator("#maps-install-target")).to_be_disabled()
+        self.assertEqual(requests, [{"name": "my-area", "bounds": [-122, 45, -121, 46], "max_zoom": 13}])
 
     def test_mobile_connections_and_offline_help(self):
         self.page.goto(self.origin)
@@ -448,6 +1090,14 @@ class BrowserSmokeTests(unittest.TestCase):
         expect(self.page.locator("#content-progress-shell")).to_be_visible()
         popup = self.page.locator("#preppercache-job-status aside")
         expect(popup).to_contain_text("62%")
+        toggle = popup.locator("#status-toggle")
+        toggle.click()
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        expect(popup.locator("#status-items")).to_be_hidden()
+        expect(popup.locator("#status-summary")).to_contain_text("1 status item")
+        popup.get_by_role("button", name="Expand status").click()
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        expect(popup.locator("#status-items")).to_be_visible()
         for panel in (popup, self.page.locator("#current-file-status")):
             expect(panel).to_contain_text("1.0 MB of 3.0 MB")
             expect(panel).to_contain_text("1.0 MB/s")
@@ -527,6 +1177,7 @@ class BrowserSmokeTests(unittest.TestCase):
         expect(self.page.locator("#map-select")).to_be_disabled()
         expect(self.page.get_by_text("No offline maps are installed.", exact=False)).to_be_visible()
         expect(self.page.locator("#preppercache-job-status").get_by_role("link", name="Map Settings")).to_have_attribute("href", "/admin/#maps")
+        expect(self.page.locator("#preppercache-job-status").get_by_role("link", name="Map Settings").locator(".settings-link-icon")).to_have_text("⌖")
 
 
 if __name__ == "__main__":

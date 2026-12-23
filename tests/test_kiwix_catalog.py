@@ -24,7 +24,6 @@ class CatalogTests(unittest.TestCase):
         self.state.content_catalog_lock = threading.Lock()
         self.state.content_catalog_refresh_thread = None
         self.state.content_catalog_refresh_error = None
-        self.state.content_catalog_refresh_attempt = 0
         self.state.maps_env = lambda: {}
         self.state.list_installed_zims = lambda: []
         self.state.read_custom_zim_selection = lambda: {}
@@ -96,18 +95,66 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "newer editions"):
             self.state.download_selected_extra_zims({"selected_paths": ["devdocs/devdocs_en_bash_2026-04.zim"]})
 
-    def test_empty_first_load_is_background_and_single_worker(self):
+    def test_missing_or_invalid_cache_is_local_only(self):
+        self.state.build_kiwix_catalog_payload = Mock()
+        for raw in (None, "not json", "[]", '{"payload": {"items": []}}'):
+            with self.subTest(raw=raw):
+                if raw is not None:
+                    self.state.content_catalog_cache_file.write_text(raw)
+                result = self.state.fetch_kiwix_catalog_cached()
+                self.assertEqual(result["items"], [])
+                self.assertFalse(result["cache_available"])
+                self.assertFalse(result["refreshing"])
+                self.assertIsNone(result["fetched_at"])
+        self.state.build_kiwix_catalog_payload.assert_not_called()
+
+    def test_stale_cache_browses_without_network_after_restart(self):
+        self.cache([{"name": "book_en_2026-01.zim", "category": "other",
+                     "path": "other/book_en_2026-01.zim", "installed": True}], age=7200)
+        saved = json.loads(self.state.content_catalog_cache_file.read_text())
+        self.state.build_kiwix_catalog_payload = Mock()
+        result = self.state.fetch_kiwix_catalog_cached()
+        self.assertTrue(result["cache_available"])
+        self.assertTrue(result["stale"])
+        self.assertFalse(result["refreshing"])
+        self.assertEqual(result["fetched_at"], saved["fetched_at"])
+        self.assertEqual(result["items"][0]["category"], "other")
+        self.assertFalse(result["items"][0]["installed"])
+        self.state.list_installed_zims = lambda: [
+            {"name": "book_en_2026-02.zim", "size_bytes": 99, "size_label": "99 B"}
+        ]
+        self.state.read_custom_zim_selection = lambda: {
+            "selected_items": [{"path": "other/book_en_2026-01.zim"}],
+        }
+        item = self.state.fetch_kiwix_catalog_cached()["items"][0]
+        self.assertTrue(item["installed"])
+        self.assertTrue(item["selected"])
+        self.assertEqual(item["installed_size_bytes"], 99)
+        self.assertEqual(json.loads(self.state.content_catalog_cache_file.read_text()), saved)
+        self.state.build_kiwix_catalog_payload.assert_not_called()
+
+    def test_mirror_change_does_not_use_or_refresh_previous_mirror(self):
+        self.cache([{"name": "saved.zim"}])
+        self.state.maps_env = lambda: {"PREPPERCACHE_ZIM_CATALOG_URL": "https://different.example/zim/"}
+        self.state.build_kiwix_catalog_payload = Mock()
+        result = self.state.fetch_kiwix_catalog_cached()
+        self.assertEqual(result["items"], [])
+        self.assertFalse(result["cache_available"])
+        self.state.build_kiwix_catalog_payload.assert_not_called()
+
+    def test_first_explicit_refresh_is_background_and_single_worker(self):
         self.cache([])
         entered=threading.Event(); release=threading.Event()
         def build():
             entered.set(); release.wait(2); self.cache([{'name':'new.zim'}])
         self.state.build_kiwix_catalog_payload = Mock(side_effect=build)
         try:
-            first=self.state.fetch_kiwix_catalog_cached()
+            first=self.state.fetch_kiwix_catalog_cached(force_refresh=True)
             self.assertTrue(first['refreshing'])
             self.assertTrue(entered.wait(1))
             worker=self.state.content_catalog_refresh_thread
             self.assertTrue(self.state.fetch_kiwix_catalog_cached()['refreshing'])
+            self.assertTrue(self.state.fetch_kiwix_catalog_cached(force_refresh=True)['refreshing'])
             self.assertEqual(self.state.build_kiwix_catalog_payload.call_count,1)
         finally:
             release.set()
@@ -116,11 +163,14 @@ class CatalogTests(unittest.TestCase):
         result=self.state.fetch_kiwix_catalog_cached()
         self.assertFalse(result['refreshing'])
         self.assertEqual(result['items'][0]['name'],'new.zim')
+        self.assertTrue(result["cache_available"])
+        self.assertIsNotNone(result["fetched_at"])
 
     def test_failed_refresh_is_visible_and_retains_saved_data(self):
         self.cache([{'name':'saved.zim'}],age=7200)
         self.state.build_kiwix_catalog_payload=Mock(side_effect=TimeoutError('catalog timed out'))
-        self.state.fetch_kiwix_catalog_cached()
+        before = self.state.content_catalog_cache_file.read_bytes()
+        self.state.fetch_kiwix_catalog_cached(force_refresh=True)
         worker=self.state.content_catalog_refresh_thread
         if worker: worker.join(2)
         result=self.state.fetch_kiwix_catalog_cached()
@@ -128,6 +178,7 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(result['stale'])
         self.assertIn('timed out',result['error'])
         self.assertEqual(result['items'][0]['name'],'saved.zim')
+        self.assertEqual(self.state.content_catalog_cache_file.read_bytes(), before)
         self.assertEqual(self.state.build_kiwix_catalog_payload.call_count,1)
 
 if __name__ == '__main__':
