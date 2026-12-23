@@ -57,6 +57,318 @@
     return description;
   };
 
+
+  // Present only facts observed in the recent log or the job-state API. Keep the
+  // technical output untouched; a rolling tail is not a complete job history.
+  const activityIndicators = {
+    complete: ["✓", "Completed"], running: ["↻", "In progress"],
+    warning: ["⚠︎", "Needs attention"], failed: ["×", "Failed"],
+    waiting: ["○", "Waiting"], info: ["i", "Information"],
+  };
+  const event = (tone, title, detail = "") => ({ tone, title, detail });
+  const asFilename = value => String(value || "").split("/").pop();
+
+  function contentActivity(state, lines) {
+    const groups = [];
+    let group;
+    function addGroup(title, step = "", tone = "info") {
+      group = { title, step, tone, events: [], files: new Map() };
+      groups.push(group);
+      return group;
+    }
+    function current() { return group || addGroup("Recent activity"); }
+    function fileEvent(name, tone, detail) {
+      if (!name) return;
+      current().files.set(name, event(tone, name, detail));
+    }
+    function addEvent(tone, title, detail = "") {
+      const value = event(tone, title, detail);
+      const events = current().events;
+      if (!events.some(item => item.tone === tone && item.title === title && item.detail === detail)) events.push(value);
+    }
+    let technical = 0;
+    for (const line of lines) {
+      const text = line.trim();
+      if (!text) continue;
+      let match;
+      if ((match = /^== (.+) ==$/.exec(text))) {
+        if (group?.step && group.tone === "running") group.tone = group.events.some(item => item.tone === "failed" || item.tone === "warning")
+          || [...group.files.values()].some(item => item.tone === "failed" || item.tone === "warning") ? "warning" : "complete";
+        if (/resuming interrupted/i.test(match[1])) {
+          if (group) group.tone = "warning";
+          addGroup("Resuming after an interruption");
+        } else addGroup(window.describePrepperCacheStep(match[1]), match[1], "running");
+      } else if ((match = /^Ready: (.+)$/.exec(text))) {
+        fileEvent(match[1], "complete", "Download complete.");
+      } else if ((match = /^Downloading (.+\.zim)$/i.exec(text))) {
+        fileEvent(match[1], "running", "Download started.");
+      } else if ((match = /^Skipped: (.+?)(?: \(partial download retained\))?$/.exec(text))) {
+        fileEvent(match[1], "warning", "Skipped; any partial download is retained.");
+      } else if ((match = /^Failed: (.+?)(?: \((.+)\))?$/.exec(text))) {
+        fileEvent(match[1], "failed", match[2] || "Download failed. Retry from Content when ready.");
+      } else if ((match = /^Retrying (.+) from the last saved byte$/.exec(text))) {
+        fileEvent(match[1], "running", "Retrying from the last saved byte.");
+      } else if ((match = /^Trying alternate mirror (.+) for (.+)$/.exec(text))) {
+        fileEvent(match[2], "running", "Trying another download source.");
+      } else if ((match = /^Adding to library: (.+)$/.exec(text))) {
+        fileEvent(asFilename(match[1]), "info", "Submitted for indexing.");
+      } else if (/^Kiwix library rebuilt at /.test(text)) {
+        addEvent("complete", "Library index rebuilt");
+      } else if (/^Kiwix could not index/.test(text)) {
+        addEvent("warning", "Library indexing needs attention", text);
+      } else if (/^No newer editions found/.test(text)) {
+        addEvent("complete", "Installed content is up to date");
+      } else if (/^Resolved dated pack entries/.test(text)) {
+        addEvent("complete", "Available content editions checked");
+      } else if (/^Current ZIM editions could not be checked/.test(text)) {
+        addEvent("warning", "Online edition check unavailable", "Using the saved curated content list.");
+      } else if (/^ZIM sync complete/.test(text)) {
+        addEvent("info", "Download batch finished", "Check any missing or skipped files below.");
+      } else if (/^(?:WARNING:|Transfer interrupted:|Stalled for five minutes:)/i.test(text)) {
+        addEvent("warning", text);
+      } else if (/^(?:ERROR:|FATAL:|Failed to )/i.test(text)) {
+        addEvent("failed", text);
+      } else if (!/^PROGRESS_DOWNLOAD_/.test(text)) technical++;
+    }
+
+    const activeFiles = Array.isArray(state.active_downloads) ? state.active_downloads : [];
+    const currentStep = state.step || "";
+    const running = state.status === "running";
+    // If the beginning of a step has rolled out of the tail, use the API's
+    // current step rather than claiming we observed missing historical stages.
+    if ((running || state.status === "failed") && group?.title === "Recent activity" && currentStep) {
+      group.title = window.describePrepperCacheStep(currentStep);
+      group.step = currentStep;
+    }
+    if ((running || state.status === "failed") && (!group || (currentStep && group.step !== currentStep))) {
+      if (group?.step && group.tone === "running") {
+        group.tone = group.events.some(item => ["failed", "warning"].includes(item.tone))
+          || [...group.files.values()].some(item => ["failed", "warning"].includes(item.tone)) ? "warning" : "complete";
+      }
+      addGroup(window.describePrepperCacheStep(currentStep, "Preparing content"), currentStep, "running");
+    }
+    if (running && group) group.tone = "running";
+    if (running && state.downloads_active) {
+      const downloadGroup = current();
+      if (state.download_total) downloadGroup.detail = `${state.download_current || 0} of ${state.download_total} files processed`;
+      for (const file of activeFiles) {
+        fileEvent(file.filename, "running", zimDownloadMetrics(file).join(" · "));
+      }
+    }
+    const missing = new Map();
+    for (const name of state.failed_download_names || []) missing.set(name, "failed");
+    for (const name of state.skipped_download_names || []) if (!missing.has(name)) missing.set(name, "warning");
+    for (const name of state.rejected_zim_names || []) missing.set(name, "failed");
+    if (state.status === "succeeded" && group?.tone === "running") {
+      group.tone = group.events.some(item => ["warning", "failed"].includes(item.tone))
+        || [...group.files.values()].some(item => ["warning", "failed"].includes(item.tone)) ? "warning" : "complete";
+    }
+    if (state.status === "failed") {
+      const failed = current();
+      failed.tone = "failed";
+      addEvent("failed", "Operation stopped", state.error || "Review the technical log and retry.");
+    }
+    if (missing.size) {
+      const issues = addGroup("Files that need attention", "", "warning");
+      for (const [name, tone] of missing) {
+        // Avoid repeating a failed/skipped row already visible elsewhere.
+        if (groups.slice(0, -1).some(item => ["failed", "warning"].includes(item.files.get(name)?.tone))) continue;
+        issues.files.set(name, event(tone, name,
+          (state.rejected_zim_names || []).includes(name) ? "Could not index this file."
+            : tone === "failed" ? "Download did not complete." : "Download was skipped."));
+      }
+      if (!issues.files.size) groups.pop();
+    }
+    if (state.result_message) addGroup(state.result_message, "", "info");
+    return { groups: groups.map(({ files, events, ...rest }) => ({
+      ...rest, events: [...events, ...[...files.values()].map(item =>
+        item.tone === "running" && rest.tone !== "running"
+          ? event("info", item.title, "Download started; final outcome is not in the recent log.")
+          : item)]
+    })), technical };
+  }
+
+  function mapActivity(state, lines) {
+    const events = new Map();
+    const notes = [];
+    let technical = 0;
+    for (const line of lines) {
+      const text = line.trim();
+      if (!text) continue;
+      const extract = /^Extracting (.+?\.pmtiles) at zoom (.+?) within /.exec(text);
+      if (extract) events.set(extract[1], event("info", extract[1], `Extraction started (zoom ${extract[2]}).`));
+      else if (/^(?:WARNING:|ERROR:|FATAL:)/i.test(text)) notes.push(event(/^WARNING:/i.test(text) ? "warning" : "failed", text));
+      else technical++;
+    }
+    for (const name of state.completed_files || []) events.set(name, event("complete", name, "Map ready for offline use."));
+    for (const file of state.failed_files || []) events.set(file.file, event("failed", file.name || file.file, file.error || "Map could not be installed."));
+    if (state.status === "running" && state.current_file) {
+      const percent = Number.isFinite(state.current_percent) ? ` · ${state.current_percent}% of this map` : "";
+      events.set(state.current_file, event("running", state.current_label || state.current_file, `Preparing map${percent}.`));
+    }
+    if (state.status === "failed" && state.error) notes.push(event("failed", "Map operation stopped", state.error));
+    if (state.status === "cancelled") notes.push(event("warning", "Map operation cancelled", "Completed maps remain available."));
+    const groups = [];
+    if (state.status === "running" || events.size || notes.length || state.status === "succeeded") {
+      const processed = (state.completed_files || []).length + (state.failed_files || []).length;
+      groups.push({ title: "Offline maps", tone: state.status === "running" ? "running" : state.status === "failed" ? "failed"
+        : state.status === "succeeded" ? "complete" : state.status === "cancelled" ? "warning" : "info",
+        detail: state.total_files ? `${processed} of ${state.total_files} maps processed` : "",
+        events: [...events.values(), ...notes] });
+    }
+    return { groups, technical };
+  }
+
+  window.formatPrepperCacheActivity = (state = {}, kind = "content") => {
+    const lines = Array.isArray(state.log_tail) ? state.log_tail.map(String) : [];
+    const data = kind === "maps" ? mapActivity(state, lines) : contentActivity(state, lines);
+    const attention = Boolean(state.download_failed || state.failed_download_names?.length ||
+      state.skipped_download_names?.length || state.rejected_zim_names?.length || state.failed_files?.length);
+    const tone = state.status === "running" ? "running" : state.status === "failed" ? "failed"
+      : state.status === "succeeded" ? (attention ? "warning" : "complete") : state.status === "cancelled" ? "warning" : "waiting";
+    const label = state.status === "cancelled" ? "Cancelled" : activityIndicators[tone][1];
+    if (!data.groups.length) data.groups.push({ title: state.status === "running" ? "Preparing…" : state.status === "idle" || !state.status
+      ? "Waiting to start" : "No recent activity details", tone, events: [] });
+    const reported = kind === "maps" && state.current_index && state.total_files && Number.isFinite(state.current_percent)
+      ? ((state.current_index - 1) * 100 + state.current_percent) / state.total_files : state.progress_percent;
+    const progress = tone === "running" && Number.isFinite(reported) ? Math.round(Math.max(0, Math.min(100, reported))) : null;
+    return { ...data, tone, label, progress };
+  };
+
+  const logViews = new WeakMap();
+  function logElement(tag, className, text = "") {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    node.textContent = text;
+    return node;
+  }
+  function activityIcon(tone) {
+    const [symbol, label] = activityIndicators[tone] || activityIndicators.info;
+    const icon = logElement("span", "pc-log-indicator", symbol);
+    icon.dataset.tone = tone;
+    icon.title = label;
+    icon.setAttribute("aria-label", label);
+    icon.setAttribute("role", "img");
+    return icon;
+  }
+  function mountLog(raw) {
+    const shell = logElement("div", "pc-log");
+    const toolbar = logElement("div", "pc-log-toolbar");
+    const views = logElement("div", "pc-log-views");
+    const activityButton = logElement("button", "pc-log-button", "Activity");
+    const technicalButton = logElement("button", "pc-log-button", "Technical Log");
+    const copy = logElement("button", "pc-log-button pc-log-copy", "Copy Log");
+    const feedback = logElement("p", "pc-log-feedback");
+    feedback.setAttribute("role", "status");
+    const body = logElement("div", "pc-log-body");
+    const status = logElement("div", "pc-log-status");
+    const list = logElement("div", "pc-log-groups");
+    const note = logElement("p", "pc-log-note");
+    const technicalNote = logElement("p", "pc-log-note", "Recent technical output. Review it before sharing, as logs may contain local filenames or URLs.");
+    const technical = logElement("div", "pc-log-technical");
+    for (const button of [activityButton, technicalButton, copy]) button.type = "button";
+    views.setAttribute("role", "group");
+    views.setAttribute("aria-label", "Log view");
+    views.append(activityButton, technicalButton);
+    toolbar.append(views, copy);
+    body.append(status, list, note);
+    raw.before(shell);
+    technical.append(technicalNote, raw);
+    shell.append(toolbar, body, technical, feedback);
+    const select = showTechnical => {
+      body.hidden = showTechnical;
+      technical.hidden = !showTechnical;
+      activityButton.setAttribute("aria-pressed", String(!showTechnical));
+      technicalButton.setAttribute("aria-pressed", String(showTechnical));
+    };
+    activityButton.onclick = () => select(false);
+    technicalButton.onclick = () => select(true);
+    select(false);
+    const view = { body, status, list, note, rawText: "", signature: "", feedback, copy };
+    copy.onclick = async () => {
+      const text = view.rawText;
+      if (!text) return;
+      try {
+        if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+        else {
+          const field = document.createElement("textarea");
+          field.value = text;
+          field.style.position = "fixed";
+          field.style.opacity = "0";
+          shell.append(field);
+          field.select();
+          try {
+            if (!document.execCommand("copy")) throw new Error("Copy unavailable");
+          } finally { field.remove(); copy.focus({ preventScroll: true }); }
+        }
+        feedback.textContent = "Recent technical log copied.";
+      } catch (_) {
+        select(true);
+        const range = document.createRange();
+        range.selectNodeContents(raw);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        feedback.textContent = "Log selected. Press Ctrl+C or Command+C to copy.";
+      }
+    };
+    logViews.set(raw, view);
+    return view;
+  }
+
+  window.renderPrepperCacheLog = (id, state, kind = "content") => {
+    const raw = document.getElementById(id);
+    if (!raw) return;
+    const view = logViews.get(raw) || mountLog(raw);
+    const lines = Array.isArray(state.log_tail) ? state.log_tail.map(String) : [];
+    const text = lines.join("\n");
+    if (view.rawText !== text) {
+      view.rawText = text;
+      raw.textContent = text || "No recent technical output.";
+      view.feedback.textContent = "";
+    }
+    view.copy.disabled = !text;
+    const activity = window.formatPrepperCacheActivity(state, kind);
+    const signature = JSON.stringify(activity);
+    if (signature === view.signature) return;
+    view.signature = signature;
+    const statusLabel = logElement("div", "pc-log-status-label");
+    statusLabel.append(activityIcon(activity.tone), logElement("strong", "", activity.label));
+    view.status.replaceChildren(statusLabel);
+    if (activity.progress !== null) {
+      statusLabel.append(logElement("span", "pc-log-percent", `${activity.progress}%`));
+      const meter = document.createElement("progress");
+      meter.max = 100;
+      meter.value = activity.progress;
+      meter.setAttribute("aria-label", "Overall operation progress");
+      view.status.append(meter);
+    }
+    const groups = activity.groups.map(group => {
+      const section = logElement("section", "pc-log-group");
+      const title = logElement("div", "pc-log-group-title");
+      title.append(activityIcon(group.tone), logElement("strong", "", group.title));
+      section.append(title);
+      if (group.detail) section.append(logElement("p", "pc-log-group-detail", group.detail));
+      if (group.events.length) {
+        const items = logElement("ul", "pc-log-events");
+        for (const item of group.events) {
+          const row = logElement("li", "pc-log-event");
+          const content = logElement("div", "pc-log-event-content");
+          content.append(logElement("div", "pc-log-event-title", item.title));
+          if (item.detail) content.append(logElement("p", "pc-log-event-detail", item.detail));
+          row.append(activityIcon(item.tone), content);
+          items.append(row);
+        }
+        section.append(items);
+      }
+      return section;
+    });
+    view.list.replaceChildren(...groups);
+    view.note.textContent = activity.technical
+      ? `${activity.technical} additional technical line${activity.technical === 1 ? "" : "s"} available in Technical Log.`
+      : "";
+  };
+
   const pending = new Set();
   window.zimSkipButton = (file) => {
     const button = document.createElement("button");

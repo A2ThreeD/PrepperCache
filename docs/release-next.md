@@ -10,6 +10,7 @@
 - **Files and storage:** Browse and manage local and attached-drive files and review drive capacity and download destinations.
 - **System and Wi-Fi:** Organized service health, software updates, power controls, saved hotspot settings and connected clients. Date & Time includes RTC detection, device/client clock comparison, configurable NTP (enabled by default on new installations) and confirmed manual or client synchronization.
 - **Mobile and accessibility:** Larger touch targets, responsive layouts, keyboard navigation and reduced-motion support. The floating job-status panel has separate progress and file rows and can be collapsed without stopping operations. The initial setup wizard uses matching rounded cards, clearer installation messages, aligned file progress, and an expandable technical log.
+- **Activity logs:** Setup, Content, and Maps share a readable Activity view with operation headings, status indicators, and file results. The original recent technical output remains available via Technical Log and Copy Log.
 - **Documentation:** A streamlined README and expanded user guide, plus a release validation checklist.
 
 ## Before upgrading
@@ -20,7 +21,7 @@ Finish active downloads, uploads, USB operations and software updates. Keep cont
 
 | Check | Result |
 | --- | --- |
-| Unit regression suite | 69 passed (Dec 22, 2026); includes simulated upgrade, rollback, recovery, and offline catalog cases |
+| Unit regression suite | 72 passed (Dec 23, 2026); includes simulated upgrade, rollback, recovery, offline catalog and activity-log formatter cases |
 | Shell and JavaScript syntax | Passed |
 | Web installer staging smoke test | Passed |
 | Browser smoke suite | Blocked before execution by local Chromium Mach-port permission error; rerun on unrestricted development host or CI |

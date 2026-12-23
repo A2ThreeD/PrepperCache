@@ -1889,6 +1889,9 @@
     .section-heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
     .section-heading-actions .button { width: auto; min-width: 0; }
     #maps-current-file-status:empty { display: none; }
+    #content-progress-shell :is(#current-file-status, #skipped-files, #content-summary-status):empty { display: none; }
+    #content-progress-shell #skipped-files:not(:empty) { margin-top: .65rem; }
+    #content-progress-shell #content-summary-status:not(:empty) { margin-top: .9rem; }
     .panel-group h2 { font-size: 1.1rem; letter-spacing: normal; text-transform: none; }
     .panel-group .button { letter-spacing: normal; text-transform: none; }
     html:not([data-theme="charcoal-blue"]) .button.primary:not(:disabled) {
@@ -2558,7 +2561,7 @@
             <button class="button" data-icon="▤" id="toggle-apply-log-button" type="button" aria-controls="apply-log-panel" aria-expanded="false">View Logs</button>
           </div>
           <div class="log-panel hidden" id="apply-log-panel" tabindex="-1">
-            <strong>Recent Log</strong>
+            <strong>Content activity log</strong>
             <pre id="apply-log">No active download log.</pre>
           </div>
           <div class="field">
@@ -2737,7 +2740,7 @@
           </div>
           <p class="muted">Refresh checks installed map packages and reloads both local catalogs.</p>
           <div class="log-panel hidden" id="maps-log-panel">
-            <strong>Map Job Log</strong>
+            <strong>Map activity log</strong>
             <pre id="maps-sync-log">No map sync activity yet.</pre>
           </div>
         </details>
@@ -3192,10 +3195,7 @@
       document.getElementById("content-summary-status").textContent = running && apply.downloads_active && apply.download_total
         ? `${apply.download_current || 0} of ${apply.download_total} files processed${failures ? ` · ${failures} failed` : ""}`
         : "";
-      document.getElementById("apply-log").textContent =
-        apply.log_tail && apply.log_tail.length
-          ? apply.log_tail.join("\n")
-          : "No log output was recorded for this operation.";
+      window.renderPrepperCacheLog("apply-log", apply);
       setContentProgressVisibility(running && Boolean(apply.downloads_active));
 
       contentElement("update-content-button").disabled = running || catalogBusy || currentContentCatalog?.refreshing || reviewAfterCheck || !currentContent?.automatic_updates;
@@ -6742,10 +6742,7 @@
       if (state.cancel_requested && extracting && state.status === "running") mapSummaryText = "Cancelling the current extraction.";
       document.getElementById("maps-current-file-status").textContent = state.status === "running" ? mapCurrentFileText : "";
       document.getElementById("maps-summary-status").textContent = mapSummaryText;
-      document.getElementById("maps-sync-log").textContent =
-        state.log_tail && state.log_tail.length
-          ? state.log_tail.join("\n")
-          : "No map sync activity yet.";
+      window.renderPrepperCacheLog("maps-sync-log", state, "maps");
 
       const running = state.status === "running";
       const failedFiles = new Set((state.failed_files || []).map(({ file }) => file));

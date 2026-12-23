@@ -2307,8 +2307,7 @@
       const logDetails = document.getElementById("apply-log-details");
       logDetails.hidden = !runningNow && !failed && !finished;
       if (failed && previousState !== "failed") logDetails.open = true;
-      const log = state.log_tail?.length ? state.log_tail.join("\n") : "Installation log will appear here once setup begins.";
-      if (applyLogText.textContent !== log) applyLogText.textContent = log;
+      window.renderPrepperCacheLog("apply-log-text", state);
 
       const running = state.status === "running";
       applyNeedsAttention = state.status === "failed";

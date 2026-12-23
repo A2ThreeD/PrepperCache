@@ -1081,10 +1081,55 @@ class BrowserSmokeTests(unittest.TestCase):
         expect(self.page.locator("#apply-log-details")).to_be_visible()
         expect(self.page.locator("#apply-log-text")).to_be_hidden()
         self.page.locator("#apply-log-details summary").click()
+        expect(self.page.locator("#apply-log-details .pc-log-body")).to_be_visible()
+        expect(self.page.locator("#apply-log-text")).to_be_hidden()
+        self.page.locator("#apply-log-details").get_by_role("button", name="Technical Log").click()
         expect(self.page.locator("#apply-log-text")).to_be_visible()
         expect(panel.locator(".zim-download-name")).to_have_text("wiki.zim")
         self.assertTrue(panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
         self.assertGreater(self.page.locator(".wizard-shell").evaluate("el => parseFloat(getComputedStyle(el).borderTopLeftRadius)"), 0)
+
+    def test_activity_logs_show_status_and_preserve_technical_output(self):
+        self.jobs = {
+            "status": "succeeded", "action": "full", "progress_percent": 100,
+            "download_failed": 1, "failed_download_names": ["broken.zim"],
+            "log_tail": ["== Downloading selected Kiwix content ==", "Downloading guide.zim",
+                         "Ready: guide.zim", "Failed: broken.zim (network error)",
+                         "unrecognized debug output", "== Rebuilding Kiwix library ==",
+                         "Kiwix library rebuilt at /tmp/library.xml"],
+        }
+        self.page.goto(self.origin + "/admin/#content-log")
+        log = self.page.locator("#apply-log-panel")
+        expect(log).to_be_visible()
+        expect(log.locator(".pc-log-status")).to_contain_text("Needs attention")
+        expect(log.locator(".pc-log-event-title")).to_contain_text(["guide.zim", "broken.zim", "Library index rebuilt"])
+        expect(log.locator(".pc-log-body .pc-log-note")).to_contain_text("additional technical line")
+        expect(log.locator("#apply-log")).to_be_hidden()
+        log.get_by_role("button", name="Technical Log").click()
+        expect(log.locator("#apply-log")).to_have_text("\n".join(self.jobs["log_tail"]))
+        expect(log.get_by_role("button", name="Copy Log")).to_be_enabled()
+        log.get_by_role("button", name="Activity", exact=True).click()
+        expect(log.locator("#apply-log")).to_be_hidden()
+        expect(log.locator(".pc-log-body")).to_be_visible()
+
+    def test_maps_activity_log_switches_views(self):
+        state = {"status": "failed", "operation": "regions", "total_files": 2,
+                 "completed_files": ["state-oregon.pmtiles"],
+                 "failed_files": [{"file": "state-washington.pmtiles", "name": "Washington",
+                                   "error": "Source unavailable."}],
+                 "error": "One map failed.",
+                 "log_tail": ["Extracting state-oregon.pmtiles at zoom 0–12 within the state boundary",
+                              "Washington: Source unavailable."]}
+        self.page.route("**/api/maps/sync", lambda route: route.fulfill(json=state))
+        self.page.goto(self.origin + "/admin/#maps")
+        self.page.locator("#maps-maintenance summary").click()
+        self.page.locator("#toggle-maps-log-button").click()
+        log = self.page.locator("#maps-log-panel")
+        expect(log.locator(".pc-log-status")).to_contain_text("Failed")
+        expect(log.locator(".pc-log-event-title")).to_contain_text(["state-oregon.pmtiles", "Washington"])
+        log.get_by_role("button", name="Technical Log").click()
+        expect(log.locator("#maps-sync-log")).to_have_text("\n".join(state["log_tail"]))
+        expect(log.get_by_role("button", name="Technical Log")).to_have_attribute("aria-pressed", "true")
 
     def test_floating_status_separates_multiple_downloads(self):
         self.jobs = {

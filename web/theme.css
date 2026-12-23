@@ -211,3 +211,52 @@ section.mobile-connect { margin-bottom: .85rem; }
 @media (max-width: 720px) {
   .mobile-connect [data-connections] { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Shared activity/technical log views. The original recent log remains intact. */
+.pc-log { margin-top: .65rem; min-width: 0; font: .875rem/1.45 system-ui, sans-serif; color: var(--text-primary, #172b2d); }
+.pc-log [hidden] { display: none !important; }
+.pc-log-toolbar, .pc-log-views { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.pc-log-toolbar { justify-content: space-between; margin-bottom: .75rem; }
+.pc-log-views { padding: .2rem; border: 1px solid var(--border-subtle, #a9bfbb); background: var(--bg-secondary, #eff5f3); border-radius: var(--radius-button, 6px); }
+.pc-log-button {
+  min-height: 36px; border: 1px solid transparent; border-radius: var(--radius-button, 6px);
+  background: transparent; color: var(--text-secondary, #496163); font: inherit; font-weight: 600;
+  cursor: pointer; padding: .35rem .65rem;
+}
+.pc-log-button[aria-pressed="true"] {
+  color: var(--text-primary, #172b2d); border-color: var(--border-primary, #a9bfbb); background: var(--bg-card, #fff);
+}
+.pc-log-copy { border-color: var(--border-primary, #a9bfbb); }
+.pc-log-button:disabled { opacity: .55; cursor: default; }
+.pc-log-button:focus-visible { outline: 2px solid var(--accent-primary, #006e68); outline-offset: 3px; }
+.pc-log-status { display: grid; gap: .45rem; padding: .6rem .75rem; border: 1px solid var(--border-subtle, #a9bfbb); border-radius: var(--radius-card, 8px); background: var(--bg-secondary, #edf5f3); }
+.pc-log-status-label { display: flex; align-items: center; gap: .45rem; }
+.pc-log-percent { margin-left: auto; color: var(--accent-primary, #006e68); font-weight: 700; font-variant-numeric: tabular-nums; }
+.pc-log-status progress { display: block; width: 100%; height: .5rem; accent-color: var(--accent-primary, #006e68); }
+.pc-log-groups { margin-top: .75rem; max-height: 24rem; overflow: auto; overscroll-behavior: contain; }
+.pc-log-group { padding: .65rem .1rem; min-width: 0; }
+.pc-log-group + .pc-log-group { border-top: 1px solid var(--border-subtle, #a9bfbb); }
+.pc-log-group-title, .pc-log-event { display: grid; grid-template-columns: 1.3rem minmax(0,1fr); align-items: start; gap: .55rem; overflow-wrap: anywhere; }
+.pc-log-group-title { font-size: .9rem; }
+.pc-log-group .pc-log-group-detail { margin: .3rem 0 0 1.85rem; color: var(--text-secondary, #496163); font-size: .8rem; }
+.pc-log .pc-log-events { list-style: none; padding: 0 0 0 1.85rem; margin: .45rem 0 0; }
+.pc-log-event { padding: .28rem 0; }
+.pc-log-event-content { min-width: 0; }
+.pc-log-event-title { font-weight: 500; font-size: .82rem; }
+.pc-log .pc-log-event-detail, .pc-log .pc-log-note, .pc-log .pc-log-feedback { font-size: .77rem; color: var(--text-secondary, #496163); margin: .15rem 0 0; overflow-wrap: anywhere; }
+.pc-log-note:not(:empty), .pc-log-feedback:not(:empty) { padding-top: .5rem; }
+.pc-log-indicator {
+  display: inline-grid; place-items: center; width: 1.2rem; height: 1.2rem; border: 1.5px solid currentColor; border-radius: 50%;
+  font: 700 .83rem/1 system-ui, sans-serif; flex: none; color: var(--text-muted, #698480);
+}
+.pc-log-indicator[data-tone="complete"] { color: var(--status-success, #21653e); }
+.pc-log-indicator[data-tone="running"] { color: var(--status-info, #006e68); }
+.pc-log-indicator[data-tone="warning"] { color: var(--status-warning, #875e15); border: 0; font-size: 1.15rem; }
+.pc-log-indicator[data-tone="failed"] { color: var(--status-error, #8a2828); }
+.pc-log-indicator[data-tone="waiting"] { border: 0; font-size: 1.15rem; }
+.pc-log-indicator[data-tone="info"] { color: var(--text-muted, #698480); }
+.pc-log .pc-log-technical pre, .pc-log .status-log { border-radius: var(--radius-button, 6px); }
+@media (max-width: 48rem), (pointer: coarse) {
+  .pc-log-button { min-height: 44px; }
+  .pc-log .pc-log-events { padding-inline-start: .5rem; }
+}

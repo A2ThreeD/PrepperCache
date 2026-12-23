@@ -43,6 +43,12 @@ On narrow screens, select **Menu** to navigate between Settings sections. Press 
 
 During a download, transfer or other reported operation, the floating status panel can be collapsed to free up screen space. **Expand status** shows the details again. Collapsing the panel does not cancel or pause any operation.
 
+## Understanding installation and download logs
+
+Open **Installation log** during setup or **View Logs** under Advanced & Maintenance in Content or Maps. **Activity** is the default view: it groups recent installation stages and file events, and marks them completed (✓), in progress (↻), needing attention (⚠), failed (×), or waiting (○). Status and progress come from the running job; the recent log is not a complete history.
+
+Use **Technical Log** to see the original recent output, including lines not recognized by Activity. **Copy Log** copies that technical excerpt for troubleshooting; review it before sharing. For a larger troubleshooting report, use **Settings → System → Export Troubleshooting Logs**.
+
 ## Kiwix rebuild troubleshooting
 
 Open **Details** on a content error to go straight to the Content Log. If Kiwix
