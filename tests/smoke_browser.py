@@ -161,13 +161,24 @@ class BrowserSmokeTests(unittest.TestCase):
     def test_settings_links_back_refresh_and_download_review(self):
         self.page.goto(self.origin + "/admin/#about")
         expect(self.page.get_by_role("heading", name="About PrepperCache")).to_be_visible()
-        self.page.get_by_role("button", name="Menu").click()
-        self.page.locator('.section-tabs a[href="#content"]').click()
+        menu = self.page.get_by_role("button", name="Menu")
+        nav = self.page.get_by_role("navigation", name="Settings sections")
+        menu.click()
+        expect(nav).to_be_visible()
+        nav.get_by_role("link", name="Content", exact=True).click()
         expect(self.page).to_have_url(self.origin + "/admin/#content")
+        expect(nav).to_be_hidden()
+        expect(self.page.get_by_role("heading", name="Installed Content")).to_be_visible()
         self.page.go_back()
+        expect(self.page).to_have_url(self.origin + "/admin/#about")
         expect(self.page.get_by_role("heading", name="About PrepperCache")).to_be_visible()
-        self.page.get_by_role("button", name="Menu").click()
-        self.page.locator('.section-tabs a[href="#content"]').click()
+        expect(menu).to_have_attribute("aria-expanded", "false")
+        # Exercise keyboard navigation after history traversal, which may restore scroll.
+        menu.focus()
+        self.page.keyboard.press("Enter")
+        expect(nav).to_be_visible()
+        nav.get_by_role("link", name="Content", exact=True).click()
+        expect(nav).to_be_hidden()
         self.page.reload()
         expect(self.page.get_by_role("heading", name="Installed Content")).to_be_visible()
         expect(self.page.locator("#content-progress-shell")).to_be_hidden()
@@ -458,11 +469,15 @@ class BrowserSmokeTests(unittest.TestCase):
         storage = {"disk": disk, "preppercache_bytes": 1_000_000_000,
                    "volumes": [drive, library, maps], "targets": []}
         self.page.route("**/api/system/health", lambda route: route.fulfill(json={"storage": storage}))
-        for name, target in (("content", library), ("maps", maps)):
+        def destination_fixture(target):
             path = target["mountpoint"] + "/data"
-            self.page.route(f"**/api/{name}", lambda route, path=path, target=target: route.fulfill(json={
-                "install_dir": path, "install_destinations": [{"path": path, "label": target["label"]}]
-            }))
+            payload = {"install_dir": path, "install_destinations": [{"path": path, "label": target["label"]}]}
+            # Playwright supplies the request as a second argument to two-argument
+            # callbacks; use a closure with exactly one route parameter.
+            return lambda route: route.fulfill(json=payload)
+
+        for name, target in (("content", library), ("maps", maps)):
+            self.page.route(f"**/api/{name}", destination_fixture(target))
         self.page.goto(self.origin + "/admin/#storage")
         card = self.page.locator('[data-storage-device="/dev/sda"]')
         expect(card).to_have_count(1)
@@ -854,6 +869,9 @@ class BrowserSmokeTests(unittest.TestCase):
         self.page.locator("#reset-ap-button").click()
         expect(self.page.locator("#ap-ssid")).to_have_value("Cabin Wi-Fi")
         expect(self.page.locator("#ap-edit-status")).to_have_text("Saved configuration")
+        # The success notice intentionally remains visible for 6.5 seconds.
+        # Wait for it to clear before interacting with controls behind it.
+        expect(self.page.locator("#preppercache-job-status aside")).to_be_hidden(timeout=10000)
         self.page.locator("#toggle-ap-clients-button").click()
         expect(self.page.locator("#ap-clients-status")).to_have_text("1 connected · 1 lease only")
         expect(self.page.get_by_role("heading", name="Tablet <test>")).to_be_visible()

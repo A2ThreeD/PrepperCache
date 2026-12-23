@@ -1,6 +1,6 @@
-# PrepperCache next release — draft
+# PrepperCache v1.1.0
 
-**Proposed version: v1.1.0. Not published.** The existing stable release is v1.0.3. This draft describes implemented changes, not a claim that every hardware workflow has passed.
+A major usability update for managing an offline library, maps, storage and device readiness.
 
 ## What's new
 
@@ -15,21 +15,10 @@
 
 ## Before upgrading
 
-Finish active downloads, uploads, USB operations and software updates. Keep content drives attached and back up important data and configuration. Once the release is approved and published, use Settings → System → Software Updates on v1.0.2 or later, or follow the [existing installation guide](user-guide.md#update-an-existing-installation).
+Finish active downloads, uploads, USB operations and software updates. Keep content drives attached and back up important data and configuration. Use Settings → System → Software Updates on v1.0.2 or later, or follow the [existing installation guide](https://github.com/A2ThreeD/PrepperCache/blob/v1.1.0/docs/user-guide.md#update-an-existing-installation).
 
-## Validation record
+## Testing and known limitations
 
-| Check | Result |
-| --- | --- |
-| Unit regression suite | 72 passed (Dec 23, 2026); includes simulated upgrade, rollback, recovery, offline catalog and activity-log formatter cases |
-| Shell and JavaScript syntax | Passed |
-| Web installer staging smoke test | Passed |
-| Browser smoke suite | Blocked before execution by local Chromium Mach-port permission error; rerun on unrestricted development host or CI |
-| Settings phases 1–6 | Deployed previously; user accepted mobile layout |
-| Cache-first catalog on real Pi | Online refresh and offline browsing accepted by user; reboot persistence, failed refresh, and status-label retest not separately confirmed |
-| Clean Raspberry Pi OS install | Pending spare-card or VM validation |
-| Actual upgrade and rollback from stable release | Pending on disposable media |
-| Live candidate smoke check, storage and Wi-Fi hardware regression | Pending |
-| Public release and version update | Pending approval |
+The setup and download-to-dashboard transition were accepted on a clean Debian development VM. The redesigned Settings, mobile layout and cached catalog were also tested on the development Raspberry Pi. Full fresh Raspberry Pi OS installation, actual stable-version upgrade/rollback and additional hardware regression checks remain outstanding. See the [validation record](https://github.com/A2ThreeD/PrepperCache/blob/v1.1.0/docs/release-validation-v1.1.0.md).
 
-Follow the [release checklist](release-checklist.md) to complete remaining gates. Terrain maps and the other backlog items are not part of this candidate.
+Terrain maps are not included in this release.

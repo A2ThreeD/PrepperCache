@@ -1,6 +1,6 @@
 # Release Checklist
 
-Use this checklist when validating PrepperCache on a fresh Raspberry Pi or preparing a new release. For the next candidate, record the results in [draft release notes](release-next.md). Use a spare card or VM for destructive tests; do not run fresh installs, downgrade removals, formatting, clock changes, or deliberate rollback tests on the production Pi without a backup and explicit approval.
+Use this checklist when validating PrepperCache on a fresh Raspberry Pi or preparing a new release. Record candidate validation results separately from public release notes; see the [v1.1.0 validation record](release-validation-v1.1.0.md). Use a spare card or VM for destructive tests; do not run fresh installs, downgrade removals, formatting, clock changes, or deliberate rollback tests on the production Pi without a backup and explicit approval.
 
 ## Source Control
 
@@ -34,7 +34,7 @@ Use the hardware checklist below to verify OS installation, access-point behavio
 
 ## Existing Pi upgrade
 
-Use a spare card and the tagged candidate before publication. Check v1.0.3 (current stable), v1.0.2, and the legacy v1.0.0/v1.0.1 migration paths. The normal launcher resolves GitHub’s latest published release, so it cannot select an unpublished candidate.
+Use a spare card and the tagged candidate before publication. Check v1.0.3, v1.0.2, and the legacy v1.0.0/v1.0.1 migration paths. The normal launcher resolves GitHub’s latest published release, so it cannot select an unpublished candidate.
 
 1. Record the starting version, Wi-Fi and drive selections, GPIO settings, admin protection, existing ZIM and PMTiles sizes and an interrupted partial file. Confirm an active job blocks the upgrade.
 2. With jobs idle, verify backup permissions, the version in Settings → About, login, hotspot, GPIO, a Kiwix article and a map. Check that the existing files and drive selections survived. Test the stock v1.0.0 Nginx migration separately.

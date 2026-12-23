@@ -215,9 +215,9 @@ System Date & Time adds device and browser clock comparison, detected RTC status
 
 Phase 6 stabilizes narrow-screen layouts, increases touch target sizes, adds a keyboard skip link and route heading focus, supports Escape to close the mobile menu, reduces motion when requested, and makes floating job status collapsible without stopping active work.
 
-## Next release preparation
+## v1.1.0 release
 
-Proposed version: **v1.1.0**, reflecting the six-phase Settings redesign and new offline controls. The published version and `VERSION` remain v1.0.3 until the candidate passes the [release checklist](release-checklist.md) and is approved for publication. See [draft release notes](release-next.md) for scope and outstanding validation.
+**v1.1.0** includes the six-phase Settings redesign, offline controls, and setup wizard and activity-log refinements. See the [release notes](release-v1.1.0.md) and [validation record](release-validation-v1.1.0.md) for scope and outstanding hardware checks.
 
 ## Near-Term Software Priorities
 

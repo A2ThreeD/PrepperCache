@@ -14,7 +14,7 @@ PrepperCache turns a Raspberry Pi into an offline library and map server for a h
 
 ## Current release
 
-The latest stable release is **v1.0.3**. It improves content edition selection and download behavior, adds a review and rollback flow for removing older ZIM editions, and refines download controls. See the [v1.0.3 release notes](docs/release-v1.0.3.md) for the complete list.
+The latest stable release is **v1.1.0**. It introduces redesigned Settings, offline readiness checks, a saved content catalog, date and time controls, and a more cohesive setup and download experience. See the [v1.1.0 release notes](docs/release-v1.1.0.md) for the complete list.
 
 ## Install
 
@@ -37,7 +37,7 @@ You need a Raspberry Pi 4, Raspberry Pi OS Lite (64-bit), networking, and a micr
 3. Clone and install PrepperCache:
 
    ```bash
-   git clone --branch v1.0.3 https://github.com/A2ThreeD/PrepperCache.git preppercache
+   git clone --branch v1.1.0 https://github.com/A2ThreeD/PrepperCache.git preppercache
    cd preppercache
    sudo bash scripts/install_preppercache.sh
    ```
