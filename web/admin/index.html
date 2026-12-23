@@ -3174,7 +3174,7 @@
       renderContentSetControls();
       document.getElementById("retry-content-downloads").classList.toggle("hidden",
         !apply.can_retry_download);
-      document.getElementById("progress-label").textContent = apply.step || "Preparing";
+      document.getElementById("progress-label").textContent = window.describePrepperCacheStep(apply.step);
       const percent = Number(apply.progress_percent) || 0;
       document.getElementById("progress-value").textContent = `${percent}%`;
       document.getElementById("progress-fill").style.width = `${percent}%`;
@@ -3183,9 +3183,7 @@
         row.className = "zim-download-row";
         if (file.token) row.append(window.zimSkipButton(file));
         else row.append(document.createElement("span"));
-        const description = document.createElement("span");
-        description.textContent = window.describeZimDownload(file);
-        row.append(description);
+        row.append(window.createZimDownloadDescription(file));
         return row;
       });
       document.getElementById("current-file-status").replaceChildren(...rows);

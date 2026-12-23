@@ -11,8 +11,8 @@
     return `${value.toFixed(i ? 1 : 0)} ${units[i]}`;
   };
 
-  window.describeZimDownload = ({ filename, downloaded_bytes: done = 0, total_bytes: size, bytes_per_second: rate }) => {
-    const parts = [filename];
+  function zimDownloadMetrics({ downloaded_bytes: done = 0, total_bytes: size, bytes_per_second: rate }) {
+    const parts = [];
     if (size) parts.push(`${bytes(done)} of ${bytes(size)} (${(100 * done / size).toFixed(1)}%)`);
     else if (done) parts.push(`${bytes(done)} received`);
     if (rate > 0) {
@@ -24,7 +24,37 @@
         parts.push(`about ${eta} left`);
       }
     } else parts.push(done ? "Waiting for data…" : "Connecting…");
-    return parts.join(" · ");
+    return parts;
+  }
+
+  window.describeZimDownload = file => [file.filename, ...zimDownloadMetrics(file)].join(" · ");
+
+  // Keep operations identifiable without exposing internal workflow terminology.
+  window.describePrepperCacheStep = (step, fallback = "Preparing…") => ({
+    "Starting apply workflow": "Starting installation of selected content…",
+    "Resuming interrupted apply workflow": "Resuming installation…",
+    "Installing optional components": "Preparing optional learning tools",
+    "Applying wireless AP settings": "Configuring network access",
+    "Restarting core services": "Starting library services",
+    "Restarting Kiwix service": "Starting the offline library",
+    "Reloading Nginx": "Refreshing the web portal",
+    "Downloading selected Kiwix content": "Downloading selected content",
+    "Downloading selected extra Kiwix content": "Downloading selected content",
+    "Downloading available ZIM updates": "Downloading content updates",
+    "Rebuilding Kiwix library": "Indexing the offline library",
+  })[step] || step || fallback;
+
+  window.createZimDownloadDescription = file => {
+    const description = document.createElement("span");
+    description.className = "zim-download-description";
+    const name = document.createElement("span");
+    name.className = "zim-download-name";
+    name.textContent = file.filename;
+    const metrics = document.createElement("span");
+    metrics.className = "zim-download-metrics";
+    metrics.textContent = zimDownloadMetrics(file).join(" · ");
+    description.append(name, metrics);
+    return description;
   };
 
   const pending = new Set();
@@ -69,40 +99,60 @@
           font: 0.875rem/1.4 system-ui, sans-serif; pointer-events: none;
         }
         aside {
-          box-sizing: border-box; max-height: 37vh; overflow: auto; padding: .75rem 1rem;
+          box-sizing: border-box; max-height: min(48vh, 30rem); max-height: min(48dvh, 30rem);
+          display: flex; flex-direction: column; overflow: hidden;
           background: var(--bg-card, #ffffff); color: var(--text-primary, #172b2d); border: 1px solid var(--border-primary, #8da9a5);
-          border-radius: .65rem; box-shadow: 0 .4rem 1.4rem rgba(0, 0, 0,.45);
+          border-radius: .75rem; box-shadow: 0 .4rem 1.4rem rgba(0, 0, 0,.35);
           visibility: hidden; opacity: 0; transform: translateY(110%);
           transition: transform .2s, opacity .2s, visibility .2s;
         }
         aside.open { visibility: visible; opacity: 1; transform: translateY(0); pointer-events: auto; }
-        .status-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
-        #status-summary { font-weight: 600; }
+        .status-toolbar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .55rem .85rem; }
+        .status-heading { min-width: 0; overflow-wrap: anywhere; }
+        #status-summary { font-weight: 700; font-size: .95rem; }
+        #status-compact { display: block; font-size: .78rem; color: var(--text-secondary, #496163); font-variant-numeric: tabular-nums; }
+        #status-compact[hidden] { display: none; }
         #status-toggle {
-          font: inherit; color: inherit; background: transparent; border: 1px solid currentColor;
-          border-radius: .35rem; padding: .35rem .65rem; cursor: pointer; flex-shrink: 0;
+          display: grid; place-items: center; width: 36px; height: 36px;
+          color: var(--text-secondary, #496163); background: transparent;
+          border: 1px solid var(--border-subtle, #a9bfbb); border-radius: .4rem; cursor: pointer; flex-shrink: 0;
         }
+        #status-toggle::before { content: ""; width: .55rem; height: .55rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-2px,-2px); }
+        #status-toggle[aria-expanded="false"]::before { transform: rotate(225deg) translate(-2px,-2px); }
         #status-toggle:focus-visible, a:focus-visible, .dismiss:focus-visible { outline: 2px solid var(--accent-primary, #006e68); outline-offset: 3px; }
-        #status-items:not([hidden]) { margin-top: .65rem; }
+        #status-items { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: .75rem .85rem .85rem; border-top: 1px solid var(--border-subtle, #a9bfbb); }
         @media (max-width: 48rem), (pointer: coarse) {
-          aside { max-height: 37dvh; padding: .55rem .75rem; }
-          #status-toggle, .dismiss, .notice-actions a, header a { min-height: 44px; display: inline-flex; align-items: center; }
+          aside { max-height: 42dvh; }
+          #status-toggle { width: 44px; height: 44px; }
+          .dismiss, .notice-actions a, .status-details { min-height: 44px; display: inline-flex; align-items: center; }
         }
-        section + section { margin-top: .65rem; padding-top: .65rem; border-top: 1px solid var(--border-subtle, #a9bfbb); }
-        header { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; }
-        section[data-problem] strong { color: var(--status-error, #8a2828); }
-        a { color: var(--accent-primary, #006e68); }
-        .settings-link-icon { display: inline-block; margin-inline-end: .35em; line-height: 1; }
-        .notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .9rem; margin-top: .4rem; }
-        .dismiss { border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; padding: .15rem 0; }
+        section + section { margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--border-subtle, #a9bfbb); }
+        .job-title { display: block; margin-bottom: .45rem; font-size: .9rem; }
+        section[data-problem] .job-title, section[data-problem] .job-stage { color: var(--status-error, #8a2828); }
+        .job-header { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; }
+        .job-stage { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+        .job-percent { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent-primary, #006e68); }
+        .job-count { color: var(--text-secondary, #496163); font-size: .78rem; margin-top: .4rem; }
+        .download-files { list-style: none; margin: .65rem 0 0; padding: 0; }
+        .download-files li { min-width: 0; padding: .42rem 0; }
+        .download-files li + li { border-top: 1px solid var(--border-subtle, #a9bfbb); }
+        .zim-download-description, .zim-download-name, .zim-download-metrics { display: block; min-width: 0; overflow-wrap: anywhere; }
+        .zim-download-name { font-weight: 500; font-size: .8rem; }
+        .zim-download-metrics { color: var(--text-secondary, #496163); font-size: .75rem; font-variant-numeric: tabular-nums; margin-top: .2rem; }
+        a { color: var(--accent-primary, #006e68); text-decoration: none; font-weight: 600; }
+        a:hover { text-decoration: underline; }
+        .status-details { display: inline-flex; align-items: center; gap: .3rem; margin-top: .35rem; font-size: .8rem; }
+        .settings-link-icon { display: inline-block; margin-inline-end: .2em; line-height: 1; }
+        .notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .9rem; margin-top: .35rem; font-size: .8rem; }
+        .dismiss { border: 0; background: transparent; color: var(--text-secondary, #496163); font: inherit; text-decoration: underline; cursor: pointer; padding: .15rem 0; }
         p { margin: .2rem 0; overflow-wrap: anywhere; }
-        progress { display: block; width: 100%; height: .55rem; accent-color: var(--accent-primary, #006e68); margin-top: .35rem; }
+        progress { display: block; width: 100%; height: .55rem; accent-color: var(--accent-primary, #006e68); margin-top: .45rem; }
         @media (prefers-reduced-motion: reduce) { aside { transition: none; } }
       </style>
       <aside aria-label="PrepperCache status" inert>
         <div class="status-toolbar">
-          <span id="status-summary" role="status"></span>
-          <button type="button" id="status-toggle" aria-expanded="true" aria-controls="status-items">Collapse status</button>
+          <div class="status-heading"><span id="status-summary" role="status"></span><span id="status-compact" hidden></span></div>
+          <button type="button" id="status-toggle" aria-label="Collapse status" title="Collapse status" aria-expanded="true" aria-controls="status-items"></button>
         </div>
         <div id="status-items"></div>
       </aside>
@@ -112,11 +162,15 @@
     const statusItems = root.getElementById("status-items");
     const statusToggle = root.getElementById("status-toggle");
     const statusSummary = root.getElementById("status-summary");
+    const statusCompact = root.getElementById("status-compact");
     let collapsed = false;
     function setCollapsed(value) {
       collapsed = value;
       statusItems.hidden = value;
-      statusToggle.textContent = value ? "Expand status" : "Collapse status";
+      const label = value ? "Expand status" : "Collapse status";
+      statusToggle.setAttribute("aria-label", label);
+      statusToggle.title = label;
+      statusCompact.hidden = !value;
       statusToggle.setAttribute("aria-expanded", String(!value));
     }
     statusToggle.addEventListener("click", () => setCollapsed(!collapsed));
@@ -221,13 +275,16 @@
       const percent = map && state.total_files && state.current_index && Number.isFinite(state.current_percent)
         ? Math.floor(((state.current_index - 1) * 100 + state.current_percent) / state.total_files)
         : state.progress_percent;
-      const files = (state.active_downloads || []).map(window.describeZimDownload);
+      const files = state.active_downloads || [];
       const count = state.downloads_active && state.download_total
         ? `${state.download_current || 0} of ${state.download_total} files processed` : "";
       const mapName = state.current_label || state.current_file;
-      const detail = map ? (mapName ? `${mapName}${state.total_files ? ` · map ${state.current_index} of ${state.total_files}` : ""}` : "Preparing maps…")
-        : [state.step || "Preparing…", count, files.length ? files.join(", ") : state.downloads_active ? state.current_file : ""].filter(Boolean).join(" · ");
-      return { title, detail, percent };
+      const detail = map ? (mapName || "Preparing maps…")
+        : window.describePrepperCacheStep(state.step);
+      return { title, detail, percent, running: true,
+        count: map && state.total_files ? `Map ${state.current_index || 0} of ${state.total_files}` : count,
+        files, currentFile: !map && !files.length && state.downloads_active ? state.current_file : "" };
+
     }
 
     function labelSettingsLink(link, label) {
@@ -254,6 +311,7 @@
       const views = jobs.map((job, index) => displayJob(job, index === 1));
       views.push(mapProblem ? { title: "Offline map problem", detail: mapProblem, problem: true, mapSettings: true } : null);
       views.push(notice, storageJobView(), ...usbNotices.values());
+      const shown = views.filter(Boolean);
       const serialized = JSON.stringify(views);
       if (lastView === serialized) return;
       lastView = serialized;
@@ -267,18 +325,61 @@
         } else if (view.href || view.actions) {
           section.setAttribute("role", "status");
         }
-        const header = document.createElement("header");
-        const title = document.createElement("strong");
-        title.textContent = view.title;
+        if (shown.length > 1) {
+          const title = document.createElement("strong");
+          title.className = "job-title";
+          title.textContent = view.title;
+          section.append(title);
+        }
+        const header = document.createElement("div");
+        header.className = "job-header";
+        const detail = document.createElement("div");
+        detail.className = "job-stage";
+        detail.textContent = view.detail || (view.busy ? "Working…" : "");
+        header.append(detail);
         const link = document.createElement("a");
+        link.className = "status-details";
         const localHref = (href) => location.pathname === "/admin/" && href.startsWith("/admin/#") ? href.slice(7) : href;
         link.href = localHref(view.href || (view.mapSettings || index === 1 ? "/admin/#maps" : "/admin/#content"));
         labelSettingsLink(link, view.linkLabel || (view.mapSettings ? "Map Settings" : "Details"));
-        const detail = document.createElement("p");
-        detail.textContent = view.detail;
-        header.append(title);
-        if (!view.actions) header.append(link);
-        section.append(header, detail);
+        section.append(header);
+        if ("percent" in view || view.busy) {
+          const meter = document.createElement("progress");
+          meter.max = 100;
+          meter.setAttribute("aria-label", view.title);
+          if (Number.isFinite(view.percent)) {
+            meter.value = Math.max(0, Math.min(100, view.percent));
+            const percent = document.createElement("span");
+            percent.className = "job-percent";
+            percent.textContent = `${meter.value}%`;
+            header.append(percent);
+          }
+          section.append(meter);
+        }
+        if (view.count) {
+          const count = document.createElement("div");
+          count.className = "job-count";
+          count.textContent = view.count;
+          section.append(count);
+        }
+        if (view.files?.length || view.currentFile) {
+          const list = document.createElement("ul");
+          list.className = "download-files";
+          if (view.files?.length) {
+            for (const file of view.files) {
+              const item = document.createElement("li");
+              item.append(window.createZimDownloadDescription(file));
+              list.append(item);
+            }
+          } else {
+            const item = document.createElement("li");
+            item.textContent = view.currentFile;
+            item.className = "zim-download-name";
+            list.append(item);
+          }
+          section.append(list);
+        }
+        if (!view.actions) section.append(link);
         if (view.actions) {
           const actions = document.createElement("div");
           actions.className = "notice-actions";
@@ -303,16 +404,6 @@
           actions.append(dismiss);
           section.append(actions);
         }
-        if ("percent" in view || view.busy) {
-          const meter = document.createElement("progress");
-          meter.max = 100;
-          meter.setAttribute("aria-label", view.title);
-          if (Number.isFinite(view.percent)) {
-            meter.value = Math.max(0, Math.min(100, view.percent));
-            title.textContent += ` · ${meter.value}%`;
-          }
-          section.append(meter);
-        }
         return section;
       }).filter(Boolean);
       const focused = root.activeElement;
@@ -322,8 +413,13 @@
       const focusedDismiss = focused?.classList.contains("dismiss");
       statusItems.replaceChildren(...sections);
       const problems = views.filter(view => view?.problem).length;
-      const summary = sections.length ? `${sections.length} status item${sections.length === 1 ? "" : "s"}${problems ? ` · ${problems} need attention` : ""}` : "";
+      const single = shown.length === 1 ? shown[0] : null;
+      const summary = single ? single.title : shown.length ? `Activity · ${shown.length} items` : "";
       if (statusSummary.textContent !== summary) statusSummary.textContent = summary;
+      const compact = problems ? (problems === 1 ? "Needs attention" : `${problems} need attention`)
+        : single && Number.isFinite(single.percent) ? `${Math.max(0, Math.min(100, single.percent))}% complete`
+        : shown.some(view => view.running || view.busy) ? "Work in progress" : "View details";
+      if (statusCompact.textContent !== compact) statusCompact.textContent = compact;
       if (!sections.length) setCollapsed(false);
       panel.classList.toggle("open", Boolean(sections.length));
       host.toggleAttribute("data-open", Boolean(sections.length));

@@ -9,7 +9,7 @@
 - **Content and maps:** Separate installed-content and add-content views, filters, selection baskets and download reviews with storage estimates. Browse the saved Kiwix download catalog and its categories without internet access; optionally check online again. The last successful check time is visible, failed checks preserve saved entries, and installed markers reflect the local library.
 - **Files and storage:** Browse and manage local and attached-drive files and review drive capacity and download destinations.
 - **System and Wi-Fi:** Organized service health, software updates, power controls, saved hotspot settings and connected clients. Date & Time includes RTC detection, device/client clock comparison, configurable NTP (enabled by default on new installations) and confirmed manual or client synchronization.
-- **Mobile and accessibility:** Larger touch targets, responsive layouts, keyboard navigation and reduced-motion support. The floating job-status panel can be collapsed without stopping operations.
+- **Mobile and accessibility:** Larger touch targets, responsive layouts, keyboard navigation and reduced-motion support. The floating job-status panel has separate progress and file rows and can be collapsed without stopping operations. The initial setup wizard uses matching rounded cards, clearer installation messages, aligned file progress, and an expandable technical log.
 - **Documentation:** A streamlined README and expanded user guide, plus a release validation checklist.
 
 ## Before upgrading

@@ -1076,6 +1076,37 @@ class BrowserSmokeTests(unittest.TestCase):
         expect(panel.get_by_role("button", name="Skip wiki.zim")).to_be_visible()
         self.assertTrue(panel.locator(".zim-download-row").evaluate("row => row.firstElementChild.matches('button')"))
         expect(panel.get_by_role("progressbar")).to_have_attribute("value", "43.5")
+        expect(self.page.locator("#setup-review-title")).to_have_text("Installing PrepperCache")
+        expect(self.page.locator("#setup-review-choices")).to_be_hidden()
+        expect(self.page.locator("#apply-log-details")).to_be_visible()
+        expect(self.page.locator("#apply-log-text")).to_be_hidden()
+        self.page.locator("#apply-log-details summary").click()
+        expect(self.page.locator("#apply-log-text")).to_be_visible()
+        expect(panel.locator(".zim-download-name")).to_have_text("wiki.zim")
+        self.assertTrue(panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
+        self.assertGreater(self.page.locator(".wizard-shell").evaluate("el => parseFloat(getComputedStyle(el).borderTopLeftRadius)"), 0)
+
+    def test_floating_status_separates_multiple_downloads(self):
+        self.jobs = {
+            "status": "running", "action": "full", "progress_percent": 62,
+            "step": "Starting apply workflow", "downloads_active": True,
+            "download_current": 2, "download_total": 8,
+            "active_downloads": [
+                {"filename": "a_very_long_reference_book_name_that_must_wrap_en_2026-04.zim",
+                 "downloaded_bytes": 1048576, "total_bytes": 3145728, "bytes_per_second": 1048576},
+                {"filename": "second_guide.zim", "downloaded_bytes": 1024, "total_bytes": 2048, "bytes_per_second": 1024},
+            ]
+        }
+        self.page.goto(self.origin)
+        popup = self.page.locator("#preppercache-job-status aside")
+        expect(popup.locator(".job-stage")).to_have_text("Starting installation of selected content…")
+        expect(popup.locator(".job-percent")).to_have_text("62%")
+        expect(popup.locator(".download-files li")).to_have_count(2)
+        expect(popup.locator(".download-files .zim-download-name").nth(1)).to_have_text("second_guide.zim")
+        expect(popup.locator(".download-files .zim-download-metrics").first).to_contain_text("1.0 MB of 3.0 MB")
+        for width in (320, 390, 1280):
+            self.page.set_viewport_size({"width": width, "height": 844})
+            self.assertTrue(popup.locator("#status-items").evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
 
     def test_download_progress_survives_navigation_and_clears(self):
         self.jobs = {
@@ -1094,7 +1125,8 @@ class BrowserSmokeTests(unittest.TestCase):
         toggle.click()
         expect(toggle).to_have_attribute("aria-expanded", "false")
         expect(popup.locator("#status-items")).to_be_hidden()
-        expect(popup.locator("#status-summary")).to_contain_text("1 status item")
+        expect(popup.locator("#status-summary")).to_have_text("PrepperCache installation")
+        expect(popup.locator("#status-compact")).to_have_text("62% complete")
         popup.get_by_role("button", name="Expand status").click()
         expect(toggle).to_have_attribute("aria-expanded", "true")
         expect(popup.locator("#status-items")).to_be_visible()

@@ -52,6 +52,19 @@
   margin-top: .25rem;
 }
 
+.zim-download-description, .zim-download-name, .zim-download-metrics {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.zim-download-name { font-weight: 600; font-size: .88rem; }
+.zim-download-metrics {
+  color: var(--text-secondary, #496163);
+  font-size: .78rem;
+  margin-top: .15rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .zim-download-row .button {
   min-width: 0;
   padding: .2rem .4rem;

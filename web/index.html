@@ -896,44 +896,45 @@
 
     .status-panel {
       margin-top: 18px;
-      border: 1px solid var(--border-primary, #8da9a5);
-      background:
-        var(--bg-secondary, #ffffff);
-      box-shadow: inset 0 0 0 1px var(--shadow-soft-tint, rgba(23, 43, 45, 0.06));
+      border: 1px solid var(--brand-edge, var(--border));
+      background: var(--panel);
+      border-radius: var(--radius-card, 8px);
+      padding: 1rem;
+      min-width: 0;
     }
-
     .status-line {
-      padding: 12px 16px;
-      color: var(--accent-strong);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      white-space: pre-wrap;
+      color: var(--text);
+      font-weight: 600;
       overflow-wrap: anywhere;
     }
-
-    .status-line.running::after {
-      content: "_";
-      display: inline-block;
-      margin-left: 6px;
-      color: var(--accent-strong);
-      animation: status-cursor-blink 1s steps(1, end) infinite;
-    }
-
-    @keyframes status-cursor-blink {
-      0%, 49% {
-        opacity: 1;
-      }
-      50%, 100% {
-        opacity: 0;
-      }
-    }
-
-    .status-line + .status-line {
-      border-top: 1px solid var(--border-primary, #8da9a5);
-    }
-
+    #apply-status-text[data-state="failed"] { color: var(--status-error, #8a2828); }
+    #apply-status-text[data-state="succeeded"] { color: var(--status-success, #21653e); }
+    #apply-status-meta { margin: .25rem 0 0; font-size: .85rem; color: var(--muted); overflow-wrap: anywhere; }
+    #apply-status-meta:empty { display: none; }
+    #apply-zim-progress { margin-top: .75rem; }
+    #apply-zim-summary { color: var(--muted); font-size: .85rem; margin: 0 0 .4rem; font-variant-numeric: tabular-nums; }
+    #apply-zim-meter { width: 100%; height: .75rem; display: block; }
+    #apply-zim-meter[hidden] { display: none; }
+    #apply-zim-files { list-style: none; margin: .65rem 0 0; padding: 0; }
+    #apply-zim-files .zim-download-row { margin: 0; padding: .6rem 0; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: center; }
+    #apply-zim-files .zim-download-row + .zim-download-row { border-top: 1px solid var(--border-subtle, var(--border)); }
+    .zim-download-description, .zim-download-name, .zim-download-metrics { display: block; min-width: 0; overflow-wrap: anywhere; }
+    .zim-download-name { color: var(--text); font-size: .9rem; font-weight: 600; }
+    .zim-download-metrics { color: var(--muted); font-size: .8rem; margin-top: .15rem; font-variant-numeric: tabular-nums; }
+    #apply-log-details { margin-top: .8rem; padding-top: .65rem; border-top: 1px solid var(--border-subtle, var(--border)); }
+    #apply-log-details summary { cursor: pointer; color: var(--muted); font-size: .85rem; font-weight: 600; }
     .status-log {
       max-height: 160px;
       overflow-y: auto;
+      margin-top: .6rem;
+      padding: .65rem;
+      border: 1px solid var(--border-subtle, var(--border));
+      background: var(--panel-2);
+      border-radius: var(--radius-button, 6px);
+      font: .75rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--muted);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
 
     .command {
@@ -1187,6 +1188,37 @@
       }
     }
 
+    /* Match the settings workspace without changing the installed dashboard. */
+    #setup-view .wizard-shell { border-radius: var(--radius-card, 8px); overflow: hidden; }
+    #setup-view :is(.wizard-top,.wizard-footer) { background: var(--panel); }
+    #setup-view :is(h1,h2,h3,.button,.step-meta strong,.content-tier-name) { text-transform: none; letter-spacing: normal; }
+    #setup-view :is(.step-button,.option-card,.content-selector-panel,.content-summary-panel,.content-tier-button,.review-card,.storage-panel,.storage-chip,.storage-warning,.status-panel) {
+      border-radius: var(--radius-card, 8px);
+      border-color: var(--brand-edge, var(--border));
+      box-shadow: none;
+    }
+    #setup-view :is(.button,.storage-target-select,.option-badge) { border-radius: var(--radius-button, 6px); box-shadow: none; }
+    #setup-view .step-index, #setup-view .option-indicator { border-radius: 50%; }
+    #setup-view .storage-bar { border-radius: 999px; overflow: hidden; }
+    #setup-view :is(.option-card,.content-selector-panel,.content-summary-panel,.review-card,.storage-panel) {
+      background: linear-gradient(150deg, var(--accent-soft), transparent 78%), var(--panel);
+    }
+    #setup-view :is(.step-button.active,.option-card.selected,.content-tier-button.selected) { background: var(--accent-soft); border-color: var(--accent); }
+    #setup-view :is(.option-card.storage-danger,.content-tier-button.storage-danger,.storage-warning.danger) {
+      border-color: var(--status-error, #b96767);
+      background: var(--status-error-bg, #f7e4e4);
+    }
+    #setup-view :is(.step-button,.button,.storage-target-select):focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    .message { border-radius: var(--radius-card, 8px); }
+    @media (min-width: 981px) { #setup-view .stepper { grid-template-columns: repeat(5,minmax(0,1fr)); } }
+    @media (max-width: 48rem), (pointer: coarse) {
+      #setup-view :is(.button,.storage-target-select,.step-button) { min-height: 44px; }
+      #setup-view .storage-target-select { font-size: 1rem; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #setup-view *, #setup-view *::before, #setup-view *::after { animation: none !important; transition: none !important; }
+    }
+
     :focus-visible {
       outline: 3px solid var(--accent);
       outline-offset: 3px;
@@ -1244,7 +1276,7 @@
               <span class="step-index">3</span>
               <span class="step-meta">
                 <strong>Maps</strong>
-                <span>Choose which regions to include</span>
+                <span>Get maps after setup</span>
               </span>
             </button>
             <button class="step-button" data-step="3" type="button">
@@ -1435,11 +1467,11 @@
           <section class="step-panel" data-step-panel="4">
             <div class="panel-head">
               <span class="eyebrow">Step 5</span>
-              <h2>Review Your Choices</h2>
-              <p>Complete setup to download content, turn on services, and finish preparing this device.</p>
+              <h2 id="setup-review-title">Review Your Choices</h2>
+              <p id="setup-review-intro">Complete setup to download content, start services, and prepare this device.</p>
             </div>
 
-            <div class="review-grid">
+            <div class="review-grid" id="setup-review-choices">
               <article class="review-card">
                 <h3>What To Include</h3>
                 <p id="review-modules">Main library only.</p>
@@ -1458,14 +1490,18 @@
               </article>
             </div>
 
-            <div class="status-panel" aria-live="polite">
-              <div class="status-line" id="apply-status-text">Apply status: idle</div>
+            <div class="status-panel" id="setup-install-status">
+              <div class="status-line" id="apply-status-text" role="status">Ready to install</div>
+              <p id="apply-status-meta">Select Complete Setup when you’re ready.</p>
               <div id="apply-zim-progress" hidden>
                 <p id="apply-zim-summary"></p>
                 <progress id="apply-zim-meter" aria-label="ZIM files processed"></progress>
                 <ul id="apply-zim-files"></ul>
               </div>
-              <div class="status-line status-log" id="apply-log-text">Apply log will appear here once configuration runs.</div>
+              <details id="apply-log-details" hidden>
+                <summary>Installation log</summary>
+                <div class="status-log" id="apply-log-text">Installation log will appear here once setup begins.</div>
+              </details>
             </div>
           </section>
         </section>
@@ -2231,9 +2267,7 @@
         row.style.overflowWrap = "anywhere";
         if (file.token) row.append(window.zimSkipButton(file));
         else row.append(document.createElement("span"));
-        const description = document.createElement("span");
-        description.textContent = window.describeZimDownload(file);
-        row.append(description);
+        row.append(window.createZimDownloadDescription(file));
         return row;
       });
       document.getElementById("apply-zim-files").replaceChildren(...files);
@@ -2241,27 +2275,47 @@
 
     function renderApplyState(state) {
       const failedDownloads = state.download_failed || 0;
-      applyStatusText.textContent = state.status === "running" ? (state.step || "Preparing installation…")
-        : state.status === "failed" ? (state.error || "Installation stopped. Check the log below.")
-        : state.status === "succeeded" ? (failedDownloads ? `Setup finished with ${failedDownloads} failed download${failedDownloads === 1 ? "" : "s"}.` : "Setup finished.")
-        : "Waiting to start.";
-      if (state.status !== "running" && state.failed_download_names?.length) {
-        applyStatusText.textContent += ` Failed files: ${state.failed_download_names.join(", ")}.`;
-      }
-      if (state.skipped_download_names?.length) {
-        applyStatusText.textContent += ` Skipped: ${state.skipped_download_names.join(", ")}.`;
-      }
+      const skipped = state.skipped_download_names || [];
+      const runningNow = state.status === "running";
+      const failed = state.status === "failed";
+      const finished = state.status === "succeeded";
+      const needsReview = failedDownloads || skipped.length;
+      const status = runningNow ? window.describePrepperCacheStep(state.step, "Starting installation of selected content…")
+        : failed ? "Installation needs attention"
+        : finished ? (needsReview ? "Setup finished with missing content" : "Setup complete")
+        : "Ready to install";
+      const previousState = applyStatusText.dataset.state;
+      if (applyStatusText.textContent !== status) applyStatusText.textContent = status;
+      applyStatusText.dataset.state = state.status || "idle";
+      const meta = runningNow
+        ? (state.total_steps && state.current_step_index ? `Installation step ${state.current_step_index} of ${state.total_steps}` : "Keep the device powered on while setup continues.")
+        : failed ? (state.error || "Review the installation log below, then retry.")
+        : finished ? (needsReview ? "Retry missing downloads in Settings → Content." : "Your offline library is ready to use.")
+        : "Select Complete Setup when you’re ready.";
+      const issues = [];
+      if (!runningNow && state.failed_download_names?.length) issues.push(`Failed: ${state.failed_download_names.join(", ")}.`);
+      if (skipped.length) issues.push(`Skipped: ${skipped.join(", ")}.`);
+      document.getElementById("apply-status-meta").textContent = [meta, ...issues].join(" ");
+      document.getElementById("setup-review-title").textContent = runningNow ? "Installing PrepperCache" : failed ? "Installation needs attention" : finished ? "Setup complete" : "Review Your Choices";
+      document.getElementById("setup-review-intro").textContent = runningNow
+        ? "Your selected content and services are being installed. Progress updates automatically."
+        : failed ? "Check the details below before trying again."
+        : finished ? "Your device is ready. Check for any remaining content downloads below."
+        : "Complete setup to download content, start services, and prepare this device.";
+      document.getElementById("setup-review-choices").classList.toggle("hidden", runningNow);
       renderZimProgress(state);
-      applyLogText.textContent = state.log_tail && state.log_tail.length
-        ? state.log_tail.join("\n")
-        : "Apply log will appear here once configuration runs.";
+      const logDetails = document.getElementById("apply-log-details");
+      logDetails.hidden = !runningNow && !failed && !finished;
+      if (failed && previousState !== "failed") logDetails.open = true;
+      const log = state.log_tail?.length ? state.log_tail.join("\n") : "Installation log will appear here once setup begins.";
+      if (applyLogText.textContent !== log) applyLogText.textContent = log;
 
       const running = state.status === "running";
       applyNeedsAttention = state.status === "failed";
       applyRunning = running;
       canLeaveToHomeDuringApply = Boolean(state.can_leave_to_home);
       applyConfigButton.disabled = running;
-      applyStatusText.classList.toggle("running", running);
+      applyConfigButton.textContent = running ? "Installing…" : "Complete Setup";
       renderMode({ setup_complete: latestSetupComplete });
 
       if (running) {
@@ -2418,8 +2472,8 @@
       }
       if (lockNavigation) {
         footerNote.textContent = canLeaveToHomeDuringApply
-          ? "Services are ready. You can go to Home now while the remaining downloads continue in the background."
-          : "Setup is running. Downloads and service changes will continue in the background until complete.";
+          ? "You can go to Home while remaining downloads continue."
+          : "Keep the device powered on while installation completes.";
       }
     }
 
@@ -2489,7 +2543,7 @@
       try {
         const response = await fetch(`${apiBase}/apply`, { cache: "no-store" });
         if (!response.ok) {
-          throw new Error("Unable to load apply status");
+          throw new Error("Unable to check installation progress");
         }
         const payload = await response.json();
         renderApplyState(payload);
@@ -2499,7 +2553,7 @@
             : "Setup finished. You can go to Home when you are ready.");
           renderMode({ setup_complete: latestSetupComplete || true });
         } else if (payload.status === "failed") {
-          showMessage(payload.error || "Configuration apply failed. Review the log excerpt below.", true);
+          showMessage(payload.error || "Installation stopped. Review the installation log below.", true);
           renderMode({ setup_complete: latestSetupComplete });
         }
       } catch (error) {
@@ -2514,6 +2568,7 @@
         return;
       }
       applyConfigButton.disabled = true;
+      applyStatusText.textContent = "Saving your setup choices…";
 
       try {
         await persistSetup(true);
@@ -2524,11 +2579,12 @@
         });
         const payload = await response.json();
         if (!response.ok) {
-          throw new Error(payload.error || "Unable to start configuration apply");
+          throw new Error(payload.error || "Unable to start installation");
         }
         renderApplyState(payload);
-        showMessage("Configuration apply started. This page will keep updating while downloads and service changes run.");
+        clearMessage();
       } catch (error) {
+        applyStatusText.textContent = "Unable to start installation";
         showMessage(error.message, true);
       } finally {
         if (!applyPollHandle) {
